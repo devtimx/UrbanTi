@@ -6,6 +6,7 @@ import {
   PAYMENT_STATUSES,
   SALE_CHANNELS,
   TICKET_STATUSES,
+  USER_ROLES,
 } from './types';
 
 const idSchema = z.string().trim().min(1).max(128);
@@ -27,6 +28,30 @@ export const pinLoginInputSchema = z.object({
   terminalId: terminalIdSchema,
 });
 export type PinLoginInput = z.infer<typeof pinLoginInputSchema>;
+
+/**
+ * Refresh tokens are opaque base64url strings generated with at least 256 bits
+ * of entropy. Strict format validation rejects malformed payloads before any
+ * database lookup; well-formed but unknown tokens fail with REFRESH_TOKEN_INVALID.
+ */
+export const refreshTokenValueSchema = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9_-]{32,256}$/, 'Invalid refresh token format');
+
+export const refreshTokenInputSchema = z.object({ refreshToken: refreshTokenValueSchema }).strict();
+export type RefreshTokenInput = z.infer<typeof refreshTokenInputSchema>;
+
+export const issueRefreshTokenInputSchema = z
+  .object({
+    tenantId: idSchema,
+    userId: idSchema,
+    terminalId: terminalIdSchema,
+  })
+  .strict();
+export type IssueRefreshTokenInput = z.infer<typeof issueRefreshTokenInputSchema>;
+
+export const refreshTokenRoleSchema = z.enum(USER_ROLES);
 
 const isoDateTimeSchema = z
   .string()

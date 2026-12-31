@@ -1,7 +1,10 @@
 import { Pool } from 'pg';
 import {
   AuthenticateWithPinUseCase,
+  IssueRefreshTokenUseCase,
   ReconcileSyncedPosTicketUseCase,
+  RevokeRefreshTokenUseCase,
+  RotateRefreshTokenUseCase,
   type Clock,
   type IdGenerator,
 } from '@urbanti/shared-domain';
@@ -12,6 +15,7 @@ import { createPostgresClient } from './db/client';
 import { createPostgresUnitOfWork } from './db/unit-of-work';
 import { createNodePinHasher } from './infra/pin-pbkdf2';
 import { createNodeQrTokenSigner } from './infra/qr-token';
+import { createNodeRefreshTokenGenerator, createNodeRefreshTokenHasher } from './infra/refresh-token';
 import { createUuidV7Generator } from './infra/uuidv7';
 
 async function main(): Promise<void> {
@@ -50,6 +54,15 @@ async function main(): Promise<void> {
       ttlSeconds: config.accessTokenTtlSeconds,
     });
 
+    const refreshTokenDeps = {
+      uow,
+      clock,
+      ids,
+      generator: createNodeRefreshTokenGenerator(),
+      hasher: createNodeRefreshTokenHasher(),
+      config: { ttlSeconds: config.refreshTokenTtlSeconds },
+    };
+
     services = {
       tokenService,
       authenticateWithPin: new AuthenticateWithPinUseCase({
@@ -58,6 +71,9 @@ async function main(): Promise<void> {
         ids,
         pinHasher: createNodePinHasher(),
       }),
+      issueRefreshToken: new IssueRefreshTokenUseCase(refreshTokenDeps),
+      rotateRefreshToken: new RotateRefreshTokenUseCase(refreshTokenDeps),
+      revokeRefreshToken: new RevokeRefreshTokenUseCase(refreshTokenDeps),
       reconcileSyncedTicket: new ReconcileSyncedPosTicketUseCase({
         uow,
         clock,

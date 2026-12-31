@@ -1,4 +1,5 @@
 import migration0000 from '../../../drizzle/0000_sturdy_bloodscream.sql?raw';
+import migration0001 from '../../../drizzle/0001_smiling_brother_voodoo.sql?raw';
 import type { SqliteExecutor } from '../executor';
 
 export interface SqliteMigration {
@@ -11,7 +12,10 @@ export interface SqliteMigration {
  * SQL so released migration files stay immutable. Split statements on the
  * drizzle-kit breakpoint marker and apply each inside one transaction.
  */
-export const sqliteMigrations: SqliteMigration[] = [{ id: '0000_sturdy_bloodscream', sql: migration0000 }];
+export const sqliteMigrations: SqliteMigration[] = [
+  { id: '0000_sturdy_bloodscream', sql: migration0000 },
+  { id: '0001_smiling_brother_voodoo', sql: migration0001 },
+];
 
 export async function runSqliteMigrations(executor: SqliteExecutor): Promise<void> {
   await executor.exec(

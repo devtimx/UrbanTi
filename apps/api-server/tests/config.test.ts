@@ -16,6 +16,7 @@ describe('loadConfig', () => {
       jwtIssuer: 'urbanti-api',
       jwtAudience: 'urbanti',
       accessTokenTtlSeconds: 3600,
+      refreshTokenTtlSeconds: 2_592_000,
     });
   });
 
@@ -30,6 +31,7 @@ describe('loadConfig', () => {
       JWT_ISSUER: 'urbanti-prod',
       JWT_AUDIENCE: 'urbanti-desktop',
       ACCESS_TOKEN_TTL_SECONDS: '900',
+      REFRESH_TOKEN_TTL_SECONDS: '86400',
     });
     expect(config).toEqual({
       nodeEnv: 'production',
@@ -41,6 +43,7 @@ describe('loadConfig', () => {
       jwtIssuer: 'urbanti-prod',
       jwtAudience: 'urbanti-desktop',
       accessTokenTtlSeconds: 900,
+      refreshTokenTtlSeconds: 86400,
     });
   });
 
@@ -49,6 +52,9 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ PORT: 'abc' })).toThrow(/PORT/);
     expect(() => loadConfig({ ACCESS_TOKEN_TTL_SECONDS: '30' })).toThrow(/ACCESS_TOKEN_TTL_SECONDS/);
     expect(() => loadConfig({ ACCESS_TOKEN_TTL_SECONDS: '999999' })).toThrow(/ACCESS_TOKEN_TTL_SECONDS/);
+    expect(() => loadConfig({ REFRESH_TOKEN_TTL_SECONDS: '60' })).toThrow(/REFRESH_TOKEN_TTL_SECONDS/);
+    expect(() => loadConfig({ REFRESH_TOKEN_TTL_SECONDS: '99999999' })).toThrow(/REFRESH_TOKEN_TTL_SECONDS/);
+    expect(() => loadConfig({ REFRESH_TOKEN_TTL_SECONDS: 'abc' })).toThrow(/REFRESH_TOKEN_TTL_SECONDS/);
   });
 
   it('requires DATABASE_URL in production', () => {

@@ -19,6 +19,10 @@
 #     synced as tables. The client only receives confirmed `tickets`; active
 #     locks are consulted online via the API. A lock is never materialized as
 #     a permanent ticket until payment confirmation (AGENTS.md section 10).
+#   - `refresh_tokens` (cloud session families, only SHA-256 hashes stored) are
+#     intentionally NOT synced. Terminals keep their own offline authorization
+#     lease and talk to `/api/auth/*` directly; exposing token rows to every
+#     tenant device would broaden credential attack surface for no offline use.
 #   - `tickets` syncs with its `status` and `payment_status`; the Validator,
 #     POS and passenger wallet filter `payment_status = 'PAID'` and
 #     `status = 'ACTIVE'` locally. Double-booking conflicts detected during

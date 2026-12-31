@@ -76,6 +76,7 @@ describe('PowerSync sync-rules.yaml (edition 3)', () => {
     for (const query of queries) {
       expect(query).not.toMatch(/FROM\s+counters\b/);
       expect(query).not.toMatch(/FROM\s+seat_locks\b/);
+      expect(query).not.toMatch(/FROM\s+refresh_tokens\b/);
     }
   });
 

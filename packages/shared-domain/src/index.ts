@@ -14,6 +14,7 @@ export * from './schemas';
 export * from './receipt';
 export * from './use-cases/shared';
 export * from './use-cases/auth';
+export * from './use-cases/refresh-token';
 export * from './use-cases/sell-ticket';
 export * from './use-cases/cash-shift';
 export * from './use-cases/dispatch-trip';

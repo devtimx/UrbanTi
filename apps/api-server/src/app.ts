@@ -1,5 +1,11 @@
 import express, { type Express } from 'express';
-import type { AuthenticateWithPinUseCase, ReconcileSyncedPosTicketUseCase } from '@urbanti/shared-domain';
+import type {
+  AuthenticateWithPinUseCase,
+  IssueRefreshTokenUseCase,
+  ReconcileSyncedPosTicketUseCase,
+  RevokeRefreshTokenUseCase,
+  RotateRefreshTokenUseCase,
+} from '@urbanti/shared-domain';
 import type { AccessTokenService } from './auth/token-service';
 import { createAuthRouter } from './http/auth-routes';
 import { createSyncRouter } from './http/sync-routes';
@@ -26,6 +32,9 @@ export interface DatabaseHealthCheck {
 export interface ApiServices {
   tokenService: AccessTokenService;
   authenticateWithPin: Pick<AuthenticateWithPinUseCase, 'execute'>;
+  issueRefreshToken: Pick<IssueRefreshTokenUseCase, 'execute'>;
+  rotateRefreshToken: Pick<RotateRefreshTokenUseCase, 'execute'>;
+  revokeRefreshToken: Pick<RevokeRefreshTokenUseCase, 'execute'>;
   reconcileSyncedTicket: Pick<ReconcileSyncedPosTicketUseCase, 'execute'>;
 }
 
@@ -101,6 +110,9 @@ export function createApp(deps: AppDependencies = {}): Express {
       '/api/auth',
       createAuthRouter({
         authenticateWithPin: deps.services.authenticateWithPin,
+        issueRefreshToken: deps.services.issueRefreshToken,
+        rotateRefreshToken: deps.services.rotateRefreshToken,
+        revokeRefreshToken: deps.services.revokeRefreshToken,
         tokenService: deps.services.tokenService,
       }),
     );

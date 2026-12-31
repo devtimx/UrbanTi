@@ -12,6 +12,7 @@ import type {
   PassengerType,
   PaymentMethod,
   PaymentStatus,
+  RefreshTokenRevokeReason,
   SaleChannel,
   ScheduleMode,
   SeatLayout,
@@ -334,6 +335,41 @@ export const auditLogs = pgTable(
   (table) => [index('audit_logs_tenant_idx').on(table.tenantId, table.createdAt)],
 );
 
+/**
+ * Cloud refresh-token families. Never synchronized by PowerSync: only hashes
+ * live here, and the client's offline lease is independent from these rows.
+ */
+export const refreshTokens = pgTable(
+  'refresh_tokens',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id')
+      .notNull()
+      .references(() => tenants.id),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    familyId: text('family_id').notNull(),
+    tokenHash: text('token_hash').notNull(),
+    role: text('role').$type<UserRole>().notNull(),
+    terminalId: text('terminal_id').notNull(),
+    issuedAt: text('issued_at').notNull(),
+    expiresAt: text('expires_at').notNull(),
+    rotatedAt: text('rotated_at'),
+    revokedAt: text('revoked_at'),
+    revokedReason: text('revoked_reason').$type<RefreshTokenRevokeReason>(),
+    replacedByTokenId: text('replaced_by_token_id'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    deletedAt: text('deleted_at'),
+  },
+  (table) => [
+    uniqueIndex('refresh_tokens_token_hash_uq').on(table.tokenHash),
+    index('refresh_tokens_family_idx').on(table.tenantId, table.familyId),
+    index('refresh_tokens_user_idx').on(table.tenantId, table.userId),
+  ],
+);
+
 export const postgresSchema = {
   tenants,
   users,
@@ -348,4 +384,5 @@ export const postgresSchema = {
   tripLiquidations,
   counters,
   auditLogs,
+  refreshTokens,
 };

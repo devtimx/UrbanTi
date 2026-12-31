@@ -1,11 +1,14 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   AuthenticateWithPinUseCase,
   CloseCashShiftUseCase,
   DispatchTripUseCase,
   GetCashShiftReportUseCase,
+  IssueRefreshTokenUseCase,
   OpenCashShiftUseCase,
   ReconcileSyncedPosTicketUseCase,
+  RevokeRefreshTokenUseCase,
+  RotateRefreshTokenUseCase,
   SellTicketUseCase,
   createSprinter19Layout,
   createUrvan15Layout,
@@ -15,6 +18,8 @@ import {
   type PinHasher,
   type QrTokenSigner,
   type QrTokenVerifier,
+  type RefreshTokenGenerator,
+  type RefreshTokenHasher,
   type Route,
   type RouteFare,
   type RouteStop,
@@ -89,6 +94,9 @@ export interface TestHarness {
   qr: QrTokenSigner & QrTokenVerifier;
   events: DomainEvent[];
   authenticateWithPin: AuthenticateWithPinUseCase;
+  issueRefreshToken: IssueRefreshTokenUseCase;
+  rotateRefreshToken: RotateRefreshTokenUseCase;
+  revokeRefreshToken: RevokeRefreshTokenUseCase;
   reconcileSyncedTicket: ReconcileSyncedPosTicketUseCase;
   sellTicket: SellTicketUseCase;
   openShift: OpenCashShiftUseCase;
@@ -285,6 +293,21 @@ export function makeHarness(): TestHarness {
       return encodedHash === `hash:${pin}`;
     },
   };
+  const refreshTokenGenerator: RefreshTokenGenerator = {
+    generate: () => randomBytes(32).toString('base64url'),
+  };
+  const refreshTokenHasher: RefreshTokenHasher = {
+    async hash(token) {
+      return createHash('sha256').update(token, 'utf8').digest('hex');
+    },
+  };
+  const refreshTokenDeps = {
+    uow,
+    clock,
+    ids,
+    generator: refreshTokenGenerator,
+    hasher: refreshTokenHasher,
+  };
 
   return {
     store,
@@ -298,6 +321,9 @@ export function makeHarness(): TestHarness {
     qr,
     events,
     authenticateWithPin: new AuthenticateWithPinUseCase({ uow, clock, ids, pinHasher }),
+    issueRefreshToken: new IssueRefreshTokenUseCase(refreshTokenDeps),
+    rotateRefreshToken: new RotateRefreshTokenUseCase(refreshTokenDeps),
+    revokeRefreshToken: new RevokeRefreshTokenUseCase(refreshTokenDeps),
     reconcileSyncedTicket: new ReconcileSyncedPosTicketUseCase({ uow, clock, ids, qrSigner: qr, events: eventBus }),
     sellTicket: new SellTicketUseCase({ uow, clock, ids, qrSigner: qr, events: eventBus }),
     openShift: new OpenCashShiftUseCase({ uow, clock, ids, events: eventBus }),

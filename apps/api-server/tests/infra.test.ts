@@ -4,6 +4,7 @@ import { issueTicketQrToken, verifyTicketQrToken } from '@urbanti/shared-domain'
 import { createAccessTokenService } from '../src/auth/token-service';
 import { createNodePinHasher, parsePbkdf2Hash } from '../src/infra/pin-pbkdf2';
 import { createNodeQrTokenSigner } from '../src/infra/qr-token';
+import { createNodeRefreshTokenGenerator, createNodeRefreshTokenHasher } from '../src/infra/refresh-token';
 import { createUuidV7Generator } from '../src/infra/uuidv7';
 
 const JWT_SECRET = 'test-jwt-secret-0123456789abcdef-0123456789';
@@ -97,6 +98,29 @@ describe('Node QR token signer', () => {
 
     const tampered = `${token.slice(0, -1)}${token.endsWith('A') ? 'B' : 'A'}`;
     await expect(verifyTicketQrToken(tampered, verifier)).rejects.toMatchObject({ code: 'INVALID_QR_TOKEN' });
+  });
+});
+
+describe('Node refresh token generator and hasher', () => {
+  it('generates unique 256-bit base64url opaque tokens', () => {
+    const generator = createNodeRefreshTokenGenerator();
+    const tokens = Array.from({ length: 500 }, () => generator.generate());
+    expect(new Set(tokens).size).toBe(tokens.length);
+    for (const token of tokens) {
+      expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(Buffer.from(token, 'base64url')).toHaveLength(32);
+    }
+  });
+
+  it('hashes tokens deterministically as SHA-256 hex without exposing the raw value', async () => {
+    const hasher = createNodeRefreshTokenHasher();
+    const token = 'A'.repeat(43);
+    const first = await hasher.hash(token);
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(first).toBe(await hasher.hash(token));
+    expect(first).not.toBe(token);
+    expect(first).not.toContain(token);
+    expect(await hasher.hash('B'.repeat(43))).not.toBe(first);
   });
 });
 

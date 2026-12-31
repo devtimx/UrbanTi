@@ -2,6 +2,7 @@ import type {
   AuditLog,
   CashShift,
   Driver,
+  RefreshToken,
   Route,
   RouteFare,
   RouteStop,
@@ -17,6 +18,8 @@ import type {
   CashShiftClosePatch,
   CashShiftRepository,
   CounterRepository,
+  RefreshTokenRepository,
+  RefreshTokenRotationPatch,
   Repositories,
   RouteRepository,
   TicketPatch,
@@ -43,6 +46,7 @@ export interface InMemoryStore {
   cashShifts: CashShift[];
   liquidations: TripLiquidation[];
   auditLogs: AuditLog[];
+  refreshTokens: RefreshToken[];
   counters: Map<string, number>;
 }
 
@@ -60,6 +64,7 @@ export function createInMemoryStore(): InMemoryStore {
     cashShifts: [],
     liquidations: [],
     auditLogs: [],
+    refreshTokens: [],
     counters: new Map(),
   };
 }
@@ -219,7 +224,41 @@ export function createInMemoryRepositories(store: InMemoryStore): Repositories {
     },
   };
 
-  return { tenants, users, routes, vehicles, trips, tickets, cashShifts, liquidations, counters, auditLogs };
+  const refreshTokens: RefreshTokenRepository = {
+    async findByTokenHash(tokenHash) {
+      return store.refreshTokens.find((row) => row.tokenHash === tokenHash && notDeleted(row)) ?? null;
+    },
+    async insert(token) {
+      store.refreshTokens.push({ ...token });
+    },
+    async markRotated(tenantId, id, patch: RefreshTokenRotationPatch) {
+      const token = store.refreshTokens.find((row) => row.tenantId === tenantId && row.id === id && notDeleted(row));
+      if (!token) return;
+      Object.assign(token, patch);
+    },
+    async revokeFamily(tenantId, familyId, revokedAt, reason, updatedAt) {
+      for (const token of store.refreshTokens) {
+        if (token.tenantId !== tenantId || token.familyId !== familyId || token.revokedAt !== null) continue;
+        token.revokedAt = revokedAt;
+        token.revokedReason = reason;
+        token.updatedAt = updatedAt;
+      }
+    },
+  };
+
+  return {
+    tenants,
+    users,
+    routes,
+    vehicles,
+    trips,
+    tickets,
+    cashShifts,
+    liquidations,
+    counters,
+    auditLogs,
+    refreshTokens,
+  };
 }
 
 /**

@@ -28,6 +28,7 @@ const envSchema = z.object({
   JWT_ISSUER: z.string().trim().min(1).max(200).default('urbanti-api'),
   JWT_AUDIENCE: z.string().trim().min(1).max(200).default('urbanti'),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(43_200).default(3600),
+  REFRESH_TOKEN_TTL_SECONDS: z.coerce.number().int().min(300).max(7_776_000).default(2_592_000),
 });
 
 export interface AppConfig {
@@ -40,6 +41,7 @@ export interface AppConfig {
   jwtIssuer: string;
   jwtAudience: string;
   accessTokenTtlSeconds: number;
+  refreshTokenTtlSeconds: number;
 }
 
 /**
@@ -59,6 +61,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     JWT_ISSUER: env.JWT_ISSUER,
     JWT_AUDIENCE: env.JWT_AUDIENCE,
     ACCESS_TOKEN_TTL_SECONDS: env.ACCESS_TOKEN_TTL_SECONDS,
+    REFRESH_TOKEN_TTL_SECONDS: env.REFRESH_TOKEN_TTL_SECONDS,
   });
 
   if (!parsed.success) {
@@ -78,6 +81,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     JWT_ISSUER,
     JWT_AUDIENCE,
     ACCESS_TOKEN_TTL_SECONDS,
+    REFRESH_TOKEN_TTL_SECONDS,
   } = parsed.data;
 
   if (NODE_ENV === 'production' && !DATABASE_URL) {
@@ -99,5 +103,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     jwtIssuer: JWT_ISSUER,
     jwtAudience: JWT_AUDIENCE,
     accessTokenTtlSeconds: ACCESS_TOKEN_TTL_SECONDS,
+    refreshTokenTtlSeconds: REFRESH_TOKEN_TTL_SECONDS,
   };
 }

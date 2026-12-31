@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import pg from 'pg';
+
+const sha256 = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
 
 const API_URL = process.env.API_URL ?? 'http://api:3000';
 const WEB_URL = process.env.WEB_URL ?? 'http://web';
@@ -154,6 +157,43 @@ async function main() {
     assert.equal(noToken.status, 401);
     assert.equal(noToken.body.code, 'AUTH_TOKEN_INVALID');
     console.log('[e2e] login PIN, token Bearer y rechazo 401 sin token verificados');
+
+    // --- Refresh token rotativo, deteccion de reuso y logout ---
+    const refreshLogin = await login(DISPATCHER_ID, DISPATCHER_PIN, 'CAJA-03');
+    assert.equal(refreshLogin.status, 200);
+    const refreshR1 = refreshLogin.body.refreshToken;
+    assert.match(refreshR1, /^[A-Za-z0-9_-]{43}$/, 'refresh token opaco de 256 bits');
+    assert.equal(refreshLogin.body.refreshExpiresInSeconds, 2_592_000);
+
+    const rotation = await requestJson('POST', `${API_URL}/api/auth/refresh`, { refreshToken: refreshR1 });
+    assert.equal(rotation.status, 200, JSON.stringify(rotation.body));
+    const refreshR2 = rotation.body.refreshToken;
+    assert.match(refreshR2, /^[A-Za-z0-9_-]{43}$/);
+    assert.notEqual(refreshR2, refreshR1);
+    assert.equal(rotation.body.tokenType, 'Bearer');
+    assert.equal(typeof rotation.body.accessToken, 'string');
+    assert.ok(!('pinHash' in rotation.body.user), 'refresh no debe incluir pinHash');
+    assert.ok(!rotation.text.includes(refreshR1), 'la rotacion no debe reenviar el token anterior');
+
+    const reuse = await requestJson('POST', `${API_URL}/api/auth/refresh`, { refreshToken: refreshR1 });
+    assert.equal(reuse.status, 401);
+    assert.equal(reuse.body.code, 'REFRESH_TOKEN_REUSED');
+
+    const revokedSuccessor = await requestJson('POST', `${API_URL}/api/auth/refresh`, { refreshToken: refreshR2 });
+    assert.equal(revokedSuccessor.status, 401);
+    assert.equal(revokedSuccessor.body.code, 'REFRESH_TOKEN_INVALID');
+
+    const logoutLogin = await login(DISPATCHER_ID, DISPATCHER_PIN, 'CAJA-04');
+    assert.equal(logoutLogin.status, 200);
+    const logoutToken = logoutLogin.body.refreshToken;
+    const logout = await requestJson('POST', `${API_URL}/api/auth/logout`, { refreshToken: logoutToken });
+    assert.equal(logout.status, 204);
+    const refreshAfterLogout = await requestJson('POST', `${API_URL}/api/auth/refresh`, {
+      refreshToken: logoutToken,
+    });
+    assert.equal(refreshAfterLogout.status, 401);
+    assert.equal(refreshAfterLogout.body.code, 'REFRESH_TOKEN_INVALID');
+    console.log('[e2e] refresh rotativo, reuso con revocacion de familia y logout verificados');
 
     // --- Sync POS + conflicto con reserva online ---
     const nowIso = new Date().toISOString();
@@ -340,8 +380,58 @@ async function main() {
       !auditResult.rows.some((row) => row.action === 'auth.pin_success' && row.actor_user_id === DRIVER_USER_ID),
       'DRIVER no debe tener sesiones exitosas',
     );
+    assert.ok(
+      auditResult.rows.some((row) => row.action === 'auth.refresh_reuse_detected'),
+      'debe auditar la deteccion de reuso de refresh token',
+    );
+    assert.ok(
+      auditResult.rows.some((row) => row.action === 'auth.logout'),
+      'debe auditar el logout',
+    );
+    const auditSerialized = JSON.stringify(auditResult.rows);
+    for (const secretToken of [refreshR1, refreshR2, logoutToken, dispatcherLogin.body.refreshToken, caja02Login.body.refreshToken]) {
+      assert.ok(!auditSerialized.includes(secretToken), 'audit_logs no debe contener refresh tokens en claro');
+    }
 
-    console.log('[e2e] PostgreSQL verificado: tickets, QR reemitido y audit_logs');
+    // --- Verificacion directa de refresh_tokens: solo hashes, familia revocada ---
+    const refreshResult = await pool.query(
+      `SELECT id, family_id, token_hash, rotated_at, revoked_at, revoked_reason, replaced_by_token_id
+         FROM refresh_tokens
+        WHERE tenant_id = $1
+        ORDER BY id`,
+      [TENANT_ID],
+    );
+    assert.equal(refreshResult.rows.length, 5, 'deben existir 5 filas de refresh_tokens (4 logins + 1 rotacion)');
+    for (const row of refreshResult.rows) {
+      assert.match(row.token_hash, /^[0-9a-f]{64}$/, 'solo se persiste el hash SHA-256');
+    }
+    const serializedRefreshRows = JSON.stringify(refreshResult.rows);
+    for (const secretToken of [refreshR1, refreshR2, logoutToken, dispatcherLogin.body.refreshToken, caja02Login.body.refreshToken]) {
+      assert.ok(!serializedRefreshRows.includes(secretToken), 'refresh_tokens no debe contener tokens en claro');
+    }
+
+    const rotatedRow = refreshResult.rows.find((row) => row.token_hash === sha256(refreshR1));
+    assert.ok(rotatedRow, 'debe existir la fila del refresh token rotado');
+    assert.equal(rotatedRow.revoked_reason, 'ROTATED');
+    assert.ok(rotatedRow.rotated_at, 'rotated_at debe estar poblado');
+    assert.ok(rotatedRow.replaced_by_token_id, 'debe apuntar al token sucesor');
+
+    const reusedRow = refreshResult.rows.find((row) => row.token_hash === sha256(refreshR2));
+    assert.ok(reusedRow, 'debe existir la fila del sucesor revocado');
+    assert.equal(reusedRow.revoked_reason, 'REUSE_DETECTED');
+    assert.ok(reusedRow.revoked_at, 'revoked_at debe estar poblado por deteccion de reuso');
+    assert.equal(reusedRow.family_id, rotatedRow.family_id);
+
+    const logoutRow = refreshResult.rows.find((row) => row.token_hash === sha256(logoutToken));
+    assert.ok(logoutRow, 'debe existir la fila del token de logout');
+    assert.equal(logoutRow.revoked_reason, 'LOGOUT');
+
+    // Los refresh tokens de CAJA-01/CAJA-02 siguen activos para los uploads de sync.
+    const activeRefreshRows = refreshResult.rows.filter((row) => row.token_hash === sha256(dispatcherLogin.body.refreshToken));
+    assert.equal(activeRefreshRows.length, 1);
+    assert.equal(activeRefreshRows[0].revoked_at, null);
+
+    console.log('[e2e] PostgreSQL verificado: tickets, QR reemitido, refresh_tokens y audit_logs');
     console.log('[e2e] OK: pruebas end-to-end completadas');
   } finally {
     await pool.end();

@@ -1,8 +1,12 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   AuthenticateWithPinUseCase,
+  IssueRefreshTokenUseCase,
   ReconcileSyncedPosTicketUseCase,
+  RevokeRefreshTokenUseCase,
+  RotateRefreshTokenUseCase,
+  REFRESH_AUTH_ACTIONS,
   createUrvan15Layout,
   verifyTicketQrToken,
   type DomainEvent,
@@ -21,6 +25,7 @@ import {
 import { createAccessTokenService, type AccessTokenService } from '../src/auth/token-service';
 import { createNodePinHasher } from '../src/infra/pin-pbkdf2';
 import { createNodeQrTokenSigner } from '../src/infra/qr-token';
+import { createNodeRefreshTokenGenerator, createNodeRefreshTokenHasher } from '../src/infra/refresh-token';
 import { createUuidV7Generator } from '../src/infra/uuidv7';
 import { closeTestServers, startTestServer, type TestServer } from './helpers';
 
@@ -47,6 +52,9 @@ interface LoginBody {
   tokenType: string;
   expiresInSeconds: number;
   accessTokenExpiresAt: string;
+  refreshToken: string;
+  refreshExpiresInSeconds: number;
+  refreshTokenExpiresAt: string;
   lease: {
     tenantId: string;
     userId: string;
@@ -64,11 +72,32 @@ interface LoginBody {
   };
 }
 
+interface RefreshBody {
+  accessToken: string;
+  tokenType: string;
+  expiresInSeconds: number;
+  accessTokenExpiresAt: string;
+  refreshToken: string;
+  refreshExpiresInSeconds: number;
+  refreshTokenExpiresAt: string;
+  user: {
+    id: string;
+    tenantId: string;
+    fullName: string;
+    role: string;
+    isActive: boolean;
+  };
+}
+
 interface ProblemBody {
   status: number;
   code: string;
   detail: string;
   title: string;
+}
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 interface SyncItemResult {
@@ -303,6 +332,17 @@ beforeEach(async () => {
     now: clock.now,
   });
   const authenticateWithPin = new AuthenticateWithPinUseCase({ uow, clock, ids, pinHasher });
+  const refreshTokenDeps = {
+    uow,
+    clock,
+    ids,
+    generator: createNodeRefreshTokenGenerator(),
+    hasher: createNodeRefreshTokenHasher(),
+    config: { ttlSeconds: 3600 },
+  };
+  const issueRefreshToken = new IssueRefreshTokenUseCase(refreshTokenDeps);
+  const rotateRefreshToken = new RotateRefreshTokenUseCase(refreshTokenDeps);
+  const revokeRefreshToken = new RevokeRefreshTokenUseCase(refreshTokenDeps);
   const reconcileSyncedTicket = new ReconcileSyncedPosTicketUseCase({
     uow,
     clock,
@@ -317,7 +357,14 @@ beforeEach(async () => {
 
   server = await startTestServer({
     clock: clock.now,
-    services: { tokenService, authenticateWithPin, reconcileSyncedTicket },
+    services: {
+      tokenService,
+      authenticateWithPin,
+      issueRefreshToken,
+      rotateRefreshToken,
+      revokeRefreshToken,
+      reconcileSyncedTicket,
+    },
   });
 });
 
@@ -385,6 +432,9 @@ describe('POST /api/auth/login', () => {
     expect(body.tokenType).toBe('Bearer');
     expect(body.accessToken.split('.')).toHaveLength(3);
     expect(body.expiresInSeconds).toBe(600);
+    expect(body.refreshToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(body.refreshExpiresInSeconds).toBe(3600);
+    expect(body.refreshTokenExpiresAt).toBe('2030-01-15T11:00:00.000Z');
     expect(body.lease).toMatchObject({
       tenantId: TENANT_ID,
       userId: DISPATCHER_ID,
@@ -419,6 +469,21 @@ describe('POST /api/auth/login', () => {
       entityType: 'user',
       entityId: DISPATCHER_ID,
     });
+    expect(store.refreshTokens).toHaveLength(1);
+    const stored = store.refreshTokens[0]!;
+    expect(stored).toMatchObject({
+      tenantId: TENANT_ID,
+      userId: DISPATCHER_ID,
+      role: 'DISPATCHER',
+      terminalId: 'CAJA-01',
+      tokenHash: sha256(body.refreshToken),
+      rotatedAt: null,
+      revokedAt: null,
+    });
+    expect(stored.tokenHash).not.toBe(body.refreshToken);
+    const serializedAudit = JSON.stringify(store.auditLogs);
+    expect(serializedAudit).not.toContain(body.refreshToken);
+    expect(serializedAudit).not.toContain(stored.tokenHash);
   });
 
   it('rejects DRIVER login with 403 before issuing a token', async () => {
@@ -454,6 +519,212 @@ describe('POST /api/auth/login', () => {
     });
     expect(response.status).toBe(404);
     expect((response.body as unknown as ProblemBody).code).toBe('USER_NOT_FOUND');
+  });
+});
+
+describe('POST /api/auth/refresh and /api/auth/logout', () => {
+  async function loggedIn(terminalId = 'CAJA-01'): Promise<LoginBody> {
+    const response = await login(DISPATCHER_ID, '135790', terminalId);
+    expect(response.status).toBe(200);
+    return response.body;
+  }
+
+  function refresh(refreshToken: unknown) {
+    return postJson('/api/auth/refresh', { refreshToken });
+  }
+
+  function logout(refreshToken: unknown) {
+    return postJson('/api/auth/logout', { refreshToken });
+  }
+
+  it('rotates the refresh token atomically, issues a new access token and stores only hashes', async () => {
+    const session = await loggedIn();
+    current = new Date('2030-01-15T10:05:00.000Z');
+
+    const response = await refresh(session.refreshToken);
+    expect(response.status).toBe(200);
+    const body = response.body as RefreshBody;
+    expect(body.tokenType).toBe('Bearer');
+    expect(body.accessToken.split('.')).toHaveLength(3);
+    expect(body.expiresInSeconds).toBe(600);
+    expect(body.accessTokenExpiresAt).toBe('2030-01-15T10:15:00.000Z');
+    expect(body.refreshToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(body.refreshToken).not.toBe(session.refreshToken);
+    expect(body.refreshExpiresInSeconds).toBe(3600);
+    expect(body.refreshTokenExpiresAt).toBe('2030-01-15T11:05:00.000Z');
+    expect(body.user).toEqual({
+      id: DISPATCHER_ID,
+      tenantId: TENANT_ID,
+      fullName: 'Ana Torres',
+      role: 'DISPATCHER',
+      isActive: true,
+    });
+    expect('pinHash' in body.user).toBe(false);
+
+    const claims = await tokenService.verify(body.accessToken);
+    expect(claims).toMatchObject({
+      userId: DISPATCHER_ID,
+      tenantId: TENANT_ID,
+      role: 'DISPATCHER',
+      terminalId: 'CAJA-01',
+    });
+
+    expect(store.refreshTokens).toHaveLength(2);
+    const first = store.refreshTokens[0]!;
+    const second = store.refreshTokens[1]!;
+    expect(first).toMatchObject({
+      rotatedAt: '2030-01-15T10:05:00.000Z',
+      revokedAt: '2030-01-15T10:05:00.000Z',
+      revokedReason: 'ROTATED',
+      replacedByTokenId: second.id,
+    });
+    expect(second).toMatchObject({
+      familyId: first.familyId,
+      tokenHash: sha256(body.refreshToken),
+      issuedAt: '2030-01-15T10:05:00.000Z',
+      expiresAt: '2030-01-15T11:05:00.000Z',
+      rotatedAt: null,
+      revokedAt: null,
+    });
+
+    const rotatedAudit = store.auditLogs.find((entry) => entry.action === REFRESH_AUTH_ACTIONS.rotated);
+    expect(rotatedAudit).toBeDefined();
+    expect(JSON.parse(rotatedAudit!.metadataJson)).toMatchObject({
+      familyId: first.familyId,
+      previousTokenId: first.id,
+      tokenId: second.id,
+      terminalId: 'CAJA-01',
+    });
+    const serializedAudit = JSON.stringify(store.auditLogs);
+    expect(serializedAudit).not.toContain(session.refreshToken);
+    expect(serializedAudit).not.toContain(body.refreshToken);
+    expect(serializedAudit).not.toContain(first.tokenHash);
+    expect(serializedAudit).not.toContain(second.tokenHash);
+  });
+
+  it('detects replay of a rotated token, revokes the family and returns 401 REFRESH_TOKEN_REUSED', async () => {
+    const session = await loggedIn();
+    const rotatedResponse = await refresh(session.refreshToken);
+    expect(rotatedResponse.status).toBe(200);
+    const rotated = rotatedResponse.body as RefreshBody;
+
+    current = new Date('2030-01-15T10:06:00.000Z');
+    const replay = await refresh(session.refreshToken);
+    expect(replay.status).toBe(401);
+    expect((replay.body as ProblemBody).code).toBe('REFRESH_TOKEN_REUSED');
+
+    const first = store.refreshTokens[0]!;
+    const second = store.refreshTokens[1]!;
+    expect(first.revokedReason).toBe('ROTATED');
+    expect(second).toMatchObject({
+      revokedAt: '2030-01-15T10:06:00.000Z',
+      revokedReason: 'REUSE_DETECTED',
+    });
+    expect(
+      store.auditLogs.filter((entry) => entry.action === REFRESH_AUTH_ACTIONS.reuseDetected),
+    ).toHaveLength(1);
+
+    // The successor handed to the legitimate client is now revoked as well.
+    const successor = await refresh(rotated.refreshToken);
+    expect(successor.status).toBe(401);
+    expect((successor.body as ProblemBody).code).toBe('REFRESH_TOKEN_INVALID');
+
+    const serializedAudit = JSON.stringify(store.auditLogs);
+    expect(serializedAudit).not.toContain(session.refreshToken);
+    expect(serializedAudit).not.toContain(rotated.refreshToken);
+    expect(serializedAudit).not.toContain(first.tokenHash);
+    expect(serializedAudit).not.toContain(second.tokenHash);
+  });
+
+  it('serializes concurrent refreshes: exactly one succeeds and the loser triggers reuse detection', async () => {
+    const session = await loggedIn();
+
+    const responses = await Promise.all([refresh(session.refreshToken), refresh(session.refreshToken)]);
+    const statuses = responses.map((response) => response.status).sort();
+    expect(statuses).toEqual([200, 401]);
+
+    const rejected = responses.find((response) => response.status === 401)!;
+    expect((rejected.body as ProblemBody).code).toBe('REFRESH_TOKEN_REUSED');
+    const accepted = responses.find((response) => response.status === 200)!;
+    const winner = accepted.body as RefreshBody;
+
+    expect(store.refreshTokens).toHaveLength(2);
+    expect(store.refreshTokens[1]).toMatchObject({ revokedReason: 'REUSE_DETECTED' });
+    const next = await refresh(winner.refreshToken);
+    expect(next.status).toBe(401);
+    expect((next.body as ProblemBody).code).toBe('REFRESH_TOKEN_INVALID');
+  });
+
+  it('rejects expired refresh tokens with 401 REFRESH_TOKEN_EXPIRED', async () => {
+    const session = await loggedIn();
+    current = new Date('2030-01-15T11:00:00.001Z');
+
+    const expired = await refresh(session.refreshToken);
+    expect(expired.status).toBe(401);
+    expect((expired.body as ProblemBody).code).toBe('REFRESH_TOKEN_EXPIRED');
+    expect(store.refreshTokens[0]).toMatchObject({ revokedReason: 'TOKEN_EXPIRED' });
+
+    const again = await refresh(session.refreshToken);
+    expect(again.status).toBe(401);
+    expect((again.body as ProblemBody).code).toBe('REFRESH_TOKEN_EXPIRED');
+  });
+
+  it('revokes the family and denies refresh once the user is deactivated', async () => {
+    const session = await loggedIn();
+    store.users.find((user) => user.id === DISPATCHER_ID)!.isActive = false;
+
+    const denied = await refresh(session.refreshToken);
+    expect(denied.status).toBe(403);
+    expect((denied.body as ProblemBody).code).toBe('USER_INACTIVE');
+    expect(store.refreshTokens[0]).toMatchObject({ revokedReason: 'USER_DENIED' });
+    expect(store.auditLogs.some((entry) => entry.action === REFRESH_AUTH_ACTIONS.denied)).toBe(true);
+
+    store.users.find((user) => user.id === DISPATCHER_ID)!.isActive = true;
+    const afterReactivation = await refresh(session.refreshToken);
+    expect(afterReactivation.status).toBe(401);
+    expect((afterReactivation.body as ProblemBody).code).toBe('REFRESH_TOKEN_INVALID');
+  });
+
+  it('revokes the whole family on logout and stays silent for unknown tokens', async () => {
+    const session = await loggedIn();
+    const rotatedResponse = await refresh(session.refreshToken);
+    expect(rotatedResponse.status).toBe(200);
+    const rotated = rotatedResponse.body as RefreshBody;
+
+    const loggedOut = await logout(session.refreshToken);
+    expect(loggedOut.status).toBe(204);
+    expect(loggedOut.body).toBe('');
+
+    expect(store.refreshTokens[1]).toMatchObject({ revokedReason: 'LOGOUT' });
+    const afterLogout = await refresh(rotated.refreshToken);
+    expect(afterLogout.status).toBe(401);
+    expect((afterLogout.body as ProblemBody).code).toBe('REFRESH_TOKEN_INVALID');
+    expect(store.auditLogs.filter((entry) => entry.action === REFRESH_AUTH_ACTIONS.loggedOut)).toHaveLength(1);
+
+    const unknown = await logout('Z'.repeat(43));
+    expect(unknown.status).toBe(204);
+    expect(store.auditLogs.filter((entry) => entry.action === REFRESH_AUTH_ACTIONS.loggedOut)).toHaveLength(1);
+  });
+
+  it('validates refresh/logout payloads strictly and rejects unknown tokens safely', async () => {
+    const unknown = await refresh('Q'.repeat(43));
+    expect(unknown.status).toBe(401);
+    expect((unknown.body as ProblemBody).code).toBe('REFRESH_TOKEN_INVALID');
+
+    const malformed = await refresh('short');
+    expect(malformed.status).toBe(400);
+    expect((malformed.body as ProblemBody).code).toBe('VALIDATION_ERROR');
+
+    const extraField = await postJson('/api/auth/refresh', {
+      refreshToken: 'Q'.repeat(43),
+      tenantId: OTHER_TENANT_ID,
+    });
+    expect(extraField.status).toBe(400);
+    expect((extraField.body as ProblemBody).code).toBe('VALIDATION_ERROR');
+
+    const badLogout = await logout('short');
+    expect(badLogout.status).toBe(400);
+    expect((badLogout.body as ProblemBody).code).toBe('VALIDATION_ERROR');
   });
 });
 

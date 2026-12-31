@@ -1,6 +1,8 @@
 import type {
   AuditLog,
   CashShift,
+  RefreshToken,
+  RefreshTokenRevokeReason,
   Route,
   RouteFare,
   RouteStop,
@@ -32,6 +34,16 @@ export interface IdGenerator {
 export interface PinHasher {
   hash(pin: string): Promise<string>;
   verify(pin: string, encodedHash: string): Promise<boolean>;
+}
+
+/** Generates cryptographically random opaque refresh tokens; implementations live in infrastructure. */
+export interface RefreshTokenGenerator {
+  generate(): string;
+}
+
+/** Hashes opaque refresh tokens before persistence so raw tokens are never stored. */
+export interface RefreshTokenHasher {
+  hash(token: string): Promise<string>;
 }
 
 export type DomainEvent =
@@ -183,6 +195,29 @@ export interface AuditLogRepository {
   listByTenant(tenantId: string, limit?: number): Promise<AuditLog[]>;
 }
 
+export interface RefreshTokenRotationPatch {
+  rotatedAt: string;
+  revokedAt: string;
+  revokedReason: RefreshTokenRevokeReason;
+  replacedByTokenId: string;
+  updatedAt: string;
+}
+
+export interface RefreshTokenRepository {
+  /** Finds by globally unique hash; inside a unit of work this locks the row with `FOR UPDATE`. */
+  findByTokenHash(tokenHash: string): Promise<RefreshToken | null>;
+  insert(token: RefreshToken): Promise<void>;
+  markRotated(tenantId: string, id: string, patch: RefreshTokenRotationPatch): Promise<void>;
+  /** Revokes every still-active token in the family; already revoked rows keep their original reason. */
+  revokeFamily(
+    tenantId: string,
+    familyId: string,
+    revokedAt: string,
+    reason: RefreshTokenRevokeReason,
+    updatedAt: string,
+  ): Promise<void>;
+}
+
 export interface Repositories {
   tenants: TenantRepository;
   users: UserRepository;
@@ -194,6 +229,7 @@ export interface Repositories {
   liquidations: TripLiquidationRepository;
   counters: CounterRepository;
   auditLogs: AuditLogRepository;
+  refreshTokens: RefreshTokenRepository;
 }
 
 /**

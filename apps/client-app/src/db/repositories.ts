@@ -7,6 +7,9 @@ import type {
   CashShiftClosePatch,
   CashShiftRepository,
   CounterRepository,
+  RefreshToken,
+  RefreshTokenRepository,
+  RefreshTokenRotationPatch,
   Repositories,
   RouteFare,
   RouteRepository,
@@ -31,6 +34,7 @@ import {
   auditLogs,
   cashShifts,
   counters,
+  refreshTokens,
   routeFares,
   routes,
   routeStops,
@@ -345,6 +349,39 @@ export function createDrizzleRepositories(db: AppDatabase): Repositories {
     },
   };
 
+  const refreshTokenRepo: RefreshTokenRepository = {
+    async findByTokenHash(tokenHash) {
+      const rows = await db
+        .select()
+        .from(refreshTokens)
+        .where(and(eq(refreshTokens.tokenHash, tokenHash), notDeleted(refreshTokens)))
+        .limit(1);
+      return (rows[0] as RefreshToken | undefined) ?? null;
+    },
+    async insert(token) {
+      await db.insert(refreshTokens).values(token);
+    },
+    async markRotated(tenantId, id, patch: RefreshTokenRotationPatch) {
+      await db
+        .update(refreshTokens)
+        .set(patch)
+        .where(and(eq(refreshTokens.tenantId, tenantId), eq(refreshTokens.id, id), notDeleted(refreshTokens)));
+    },
+    async revokeFamily(tenantId, familyId, revokedAt, reason, updatedAt) {
+      await db
+        .update(refreshTokens)
+        .set({ revokedAt, revokedReason: reason, updatedAt })
+        .where(
+          and(
+            eq(refreshTokens.tenantId, tenantId),
+            eq(refreshTokens.familyId, familyId),
+            isNull(refreshTokens.revokedAt),
+            notDeleted(refreshTokens),
+          ),
+        );
+    },
+  };
+
   return {
     tenants: tenantRepo,
     users: userRepo,
@@ -356,5 +393,6 @@ export function createDrizzleRepositories(db: AppDatabase): Repositories {
     liquidations: liquidationRepo,
     counters: counterRepo,
     auditLogs: auditRepo,
+    refreshTokens: refreshTokenRepo,
   };
 }

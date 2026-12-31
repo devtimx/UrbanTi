@@ -5,6 +5,8 @@ import type {
   CashShiftClosePatch,
   CashShiftRepository,
   CounterRepository,
+  RefreshTokenRepository,
+  RefreshTokenRotationPatch,
   Repositories,
   RouteRepository,
   TenantRepository,
@@ -21,6 +23,7 @@ import {
   auditLogs,
   cashShifts,
   counters,
+  refreshTokens,
   routeFares,
   routes,
   routeStops,
@@ -48,6 +51,13 @@ export interface PostgresRepositoryOptions {
    * terminals uploading tickets for the same trip are serialized by Postgres.
    */
   lockTrips?: boolean;
+  /**
+   * Inside a UnitOfWork transaction refresh-token lookup locks the row with
+   * `FOR UPDATE`, so concurrent rotations of the same token serialize and the
+   * loser deterministically observes the rotated state and triggers reuse
+   * detection instead of minting a second token.
+   */
+  lockRefreshTokens?: boolean;
 }
 
 /** PostgreSQL implementation of every shared-domain repository port. */
@@ -316,6 +326,40 @@ export function createPostgresRepositories(
     },
   };
 
+  const refreshTokenRepo: RefreshTokenRepository = {
+    async findByTokenHash(tokenHash) {
+      const query = db
+        .select()
+        .from(refreshTokens)
+        .where(and(eq(refreshTokens.tokenHash, tokenHash), notDeleted(refreshTokens)))
+        .limit(1);
+      const rows = options.lockRefreshTokens ? await query.for('update') : await query;
+      return rows[0] ?? null;
+    },
+    async insert(token) {
+      await db.insert(refreshTokens).values(token);
+    },
+    async markRotated(tenantId, id, patch: RefreshTokenRotationPatch) {
+      await db
+        .update(refreshTokens)
+        .set(patch)
+        .where(and(eq(refreshTokens.tenantId, tenantId), eq(refreshTokens.id, id), notDeleted(refreshTokens)));
+    },
+    async revokeFamily(tenantId, familyId, revokedAt, reason, updatedAt) {
+      await db
+        .update(refreshTokens)
+        .set({ revokedAt, revokedReason: reason, updatedAt })
+        .where(
+          and(
+            eq(refreshTokens.tenantId, tenantId),
+            eq(refreshTokens.familyId, familyId),
+            isNull(refreshTokens.revokedAt),
+            notDeleted(refreshTokens),
+          ),
+        );
+    },
+  };
+
   return {
     tenants: tenantRepo,
     users: userRepo,
@@ -327,5 +371,6 @@ export function createPostgresRepositories(
     liquidations: liquidationRepo,
     counters: counterRepo,
     auditLogs: auditLogRepo,
+    refreshTokens: refreshTokenRepo,
   };
 }

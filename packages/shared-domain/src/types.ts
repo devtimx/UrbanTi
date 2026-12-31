@@ -234,6 +234,38 @@ export interface AuditLog {
   createdAt: string;
 }
 
+export const REFRESH_TOKEN_REVOKE_REASONS = [
+  'ROTATED',
+  'REUSE_DETECTED',
+  'USER_DENIED',
+  'TOKEN_EXPIRED',
+  'LOGOUT',
+] as const;
+export type RefreshTokenRevokeReason = (typeof REFRESH_TOKEN_REVOKE_REASONS)[number];
+
+/**
+ * Cloud refresh-token record. Only the SHA-256 hash of the opaque token is
+ * persisted; the raw token is returned once to the client and never stored.
+ */
+export interface RefreshToken {
+  id: string;
+  tenantId: string;
+  userId: string;
+  familyId: string;
+  tokenHash: string;
+  role: UserRole;
+  terminalId: string;
+  issuedAt: string;
+  expiresAt: string;
+  rotatedAt: string | null;
+  revokedAt: string | null;
+  revokedReason: RefreshTokenRevokeReason | null;
+  replacedByTokenId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
 export type TicketSalePaymentInput =
   | { paymentMethod: 'CASH'; cashReceivedCents: number }
   | {
