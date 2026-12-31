@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192" role="img" aria-label="UrbanTi Control">
+  <rect width="192" height="192" fill="#2563EB"/>
+  <path d="M42 58h24v46.5c0 10.8 7.2 18 17.4 18s17.4-7.2 17.4-18V58h24v47.4C124.8 129 110.4 144 83.4 144S42 129 42 105.4V58Z" fill="#fff"/>
+  <path d="M126 58h27v15h-27z" fill="#EA580C"/>
+  <rect x="42" y="156" width="108" height="7" rx="3.5" fill="#93C5FD"/>
+</svg>

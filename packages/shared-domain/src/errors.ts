@@ -1,0 +1,87 @@
+export const APP_ERROR_CODES = [
+  'VALIDATION_ERROR',
+  'NOT_FOUND',
+  'TENANT_MISMATCH',
+  'FORBIDDEN_ROLE',
+  'USER_NOT_FOUND',
+  'USER_INACTIVE',
+  'SEAT_NOT_AVAILABLE_FOR_SEGMENT',
+  'SEAT_NOT_FOUND',
+  'INVALID_SEGMENT',
+  'SEGMENT_NOT_ALLOWED',
+  'FARE_NOT_FOUND',
+  'SHIFT_NOT_OPEN',
+  'SHIFT_ALREADY_OPEN',
+  'SHIFT_ALREADY_CLOSED',
+  'TRIP_NOT_FOUND',
+  'TRIP_NOT_BOOKABLE',
+  'TRIP_ALREADY_DEPARTED',
+  'TRIP_CANCELLED',
+  'SALES_CLOSED_FOR_FIXED_SCHEDULE',
+  'INVALID_PAYMENT_AMOUNT',
+  'FILL_CAPACITY_THRESHOLD_NOT_REACHED',
+  'LIQUIDATION_ALREADY_EXISTS',
+  'INVALID_QR_TOKEN',
+  'TICKET_ALREADY_BOARDED',
+  'TICKET_WRONG_TRIP',
+  'TICKET_NOT_PAID',
+  'TICKET_CANCELLED',
+  'ROUTE_NOT_FOUND',
+  'VEHICLE_NOT_FOUND',
+  'IDEMPOTENCY_KEY_CONFLICT',
+] as const;
+
+export type AppErrorCode = (typeof APP_ERROR_CODES)[number];
+
+export class DomainError extends Error {
+  readonly code: AppErrorCode;
+  readonly details?: Record<string, unknown>;
+
+  constructor(code: AppErrorCode, message: string, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'DomainError';
+    this.code = code;
+    this.details = details;
+  }
+}
+
+const ERROR_STATUS: Record<AppErrorCode, number> = {
+  VALIDATION_ERROR: 400,
+  NOT_FOUND: 404,
+  TENANT_MISMATCH: 403,
+  FORBIDDEN_ROLE: 403,
+  USER_NOT_FOUND: 404,
+  USER_INACTIVE: 403,
+  SEAT_NOT_AVAILABLE_FOR_SEGMENT: 409,
+  SEAT_NOT_FOUND: 400,
+  INVALID_SEGMENT: 400,
+  SEGMENT_NOT_ALLOWED: 400,
+  FARE_NOT_FOUND: 404,
+  SHIFT_NOT_OPEN: 409,
+  SHIFT_ALREADY_OPEN: 409,
+  SHIFT_ALREADY_CLOSED: 409,
+  TRIP_NOT_FOUND: 404,
+  TRIP_NOT_BOOKABLE: 409,
+  TRIP_ALREADY_DEPARTED: 409,
+  TRIP_CANCELLED: 409,
+  SALES_CLOSED_FOR_FIXED_SCHEDULE: 409,
+  INVALID_PAYMENT_AMOUNT: 400,
+  FILL_CAPACITY_THRESHOLD_NOT_REACHED: 409,
+  LIQUIDATION_ALREADY_EXISTS: 409,
+  INVALID_QR_TOKEN: 401,
+  TICKET_ALREADY_BOARDED: 409,
+  TICKET_WRONG_TRIP: 409,
+  TICKET_NOT_PAID: 409,
+  TICKET_CANCELLED: 409,
+  ROUTE_NOT_FOUND: 404,
+  VEHICLE_NOT_FOUND: 404,
+  IDEMPOTENCY_KEY_CONFLICT: 409,
+};
+
+export function httpStatusForErrorCode(code: AppErrorCode): number {
+  return ERROR_STATUS[code];
+}
+
+export function isDomainError(error: unknown): error is DomainError {
+  return error instanceof DomainError;
+}

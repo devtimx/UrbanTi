@@ -1,0 +1,65 @@
+# UrbanTi by DevTiMx - PowerSync Sync Streams configuration (edition 3)
+#
+# Requirements for the PowerSync Auth/JWT:
+#   - The token MUST be signed by the UrbanTi API (never trust a client claim).
+#   - The token MUST include a `tenant_id` claim mapping to `tenants.id`.
+#   - Clients connect with `parameters: { tenant_id }` is NOT needed: every
+#     stream below filters exclusively with the signed JWT claim
+#     `auth.parameter('tenant_id')`, so a terminal can never ask for another
+#     tenant's data even if it tampers with its local configuration.
+#
+# Scope rules:
+#   - Every synced table carries `tenant_id`; every query filters by it.
+#   - `counters` (folio sequences) is intentionally NOT synced. In Fase 1
+#     folios are issued locally per terminal (`CAJA-01-FAC-000001`). Sharing
+#     counters across terminals requires a server-side folio authority or a
+#     terminal-prefixed allocation strategy (Fase 2); syncing a mutable
+#     counter row would create duplicate or skipped folios offline.
+#   - Cloud `seat_locks` (ephemeral online reservations) are intentionally NOT
+#     synced as tables. The client only receives confirmed `tickets`; active
+#     locks are consulted online via the API. A lock is never materialized as
+#     a permanent ticket until payment confirmation (AGENTS.md section 10).
+#   - `tickets` syncs with its `status` and `payment_status`; the Validator,
+#     POS and passenger wallet filter `payment_status = 'PAID'` and
+#     `status = 'ACTIVE'` locally. Double-booking conflicts detected during
+#     sync upload are resolved by the API and reflected in the row state
+#     (`REQUIRES_REASSIGNMENT`), never by client-side overwrites.
+#
+# Ordering / priority: lower number syncs first. Reference data (tenant,
+# catalog, cash shifts) goes before high-volume transactional tables.
+
+config:
+  edition: 3
+
+streams:
+  # Tenant profile (business name, RFC, logo, enabled payment gateways).
+  tenant_profile:
+    auto_subscribe: true
+    priority: 1
+    query: |
+      SELECT * FROM tenants
+      WHERE id = auth.parameter('tenant_id')
+
+  # Reference catalog needed to sell and validate tickets offline.
+  catalog:
+    auto_subscribe: true
+    priority: 1
+    queries:
+      - SELECT * FROM users WHERE tenant_id = auth.parameter('tenant_id')
+      - SELECT * FROM routes WHERE tenant_id = auth.parameter('tenant_id')
+      - SELECT * FROM route_stops WHERE tenant_id = auth.parameter('tenant_id')
+      - SELECT * FROM route_fares WHERE tenant_id = auth.parameter('tenant_id')
+      - SELECT * FROM vehicles WHERE tenant_id = auth.parameter('tenant_id')
+      - SELECT * FROM drivers WHERE tenant_id = auth.parameter('tenant_id')
+
+  # Operational data: trips and their confirmed tickets, cash shifts,
+  # liquidations and the audit trail.
+  operations:
+    auto_subscribe: true
+    priority: 2
+    queries:
+      - SELECT * FROM trips WHERE tenant_id = auth.parameter('tenant_id')
+      - SELECT * FROM cash_shifts WHERE tenant_id = auth.parameter('tenant_id')
+      - SELECT * FROM tickets WHERE tenant_id = auth.parameter('tenant_id')
+      - SELECT * FROM trip_liquidations WHERE tenant_id = auth.parameter('tenant_id')
+      - SELECT * FROM audit_logs WHERE tenant_id = auth.parameter('tenant_id')

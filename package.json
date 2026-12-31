@@ -1,0 +1,25 @@
+{
+  "name": "urbanti-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "UrbanTi by DevTiMx - Offline-first passenger transport ticketing platform",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "npm run test -w @urbanti/shared-domain && npm run test -w @urbanti/client-app && npm run test -w @urbanti/api-server",
+    "typecheck": "npm run typecheck -w @urbanti/shared-domain && npm run typecheck -w @urbanti/client-app && npm run typecheck -w @urbanti/api-server",
+    "build": "npm run build -w @urbanti/client-app && npm run build -w @urbanti/api-server",
+    "dev": "npm run dev -w @urbanti/client-app",
+    "dev:api": "npm run dev -w @urbanti/api-server",
+    "db:generate:sqlite": "npm run db:generate:sqlite -w @urbanti/client-app",
+    "db:generate:pg": "npm run db:generate:pg -w @urbanti/api-server"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

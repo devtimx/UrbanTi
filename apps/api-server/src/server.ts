@@ -1,0 +1,68 @@
+import { Pool } from 'pg';
+import { createApp, type DatabaseHealthCheck } from './app';
+import { loadConfig } from './config';
+
+async function main(): Promise<void> {
+  const config = loadConfig();
+  let pool: Pool | undefined;
+  let database: DatabaseHealthCheck | undefined;
+
+  if (config.databaseUrl) {
+    const currentPool = new Pool({
+      connectionString: config.databaseUrl,
+      max: 10,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 5_000,
+      application_name: 'urbanti-api',
+    });
+    currentPool.on('error', (error) => {
+      // Never log the connection string: it contains credentials.
+      console.error('[urbanti-api] error inesperado en el pool de PostgreSQL', error.name);
+    });
+    pool = currentPool;
+    database = {
+      async ping() {
+        await currentPool.query('SELECT 1');
+      },
+    };
+  }
+
+  const app = createApp({ database });
+  const server = app.listen(config.port, config.host, () => {
+    console.log(
+      `[urbanti-api] escuchando en http://${config.host}:${config.port} (${config.nodeEnv})`,
+    );
+  });
+
+  let shuttingDown = false;
+  const shutdown = (signal: NodeJS.Signals): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[urbanti-api] recibida senal ${signal}; cerrando servidor`);
+    const forceExit = setTimeout(() => process.exit(1), 10_000);
+    forceExit.unref();
+    server.close((error) => {
+      void (async () => {
+        try {
+          if (pool) await pool.end();
+        } catch {
+          // Pool shutdown errors should not mask a clean HTTP shutdown.
+        }
+        if (error) {
+          console.error('[urbanti-api] error al cerrar el servidor HTTP');
+          process.exit(1);
+        }
+        process.exit(0);
+      })();
+    });
+  };
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+main().catch((error: unknown) => {
+  const message = error instanceof Error ? error.message : 'error desconocido';
+  console.error('[urbanti-api] no se pudo iniciar el servidor', message);
+  process.exit(1);
+});

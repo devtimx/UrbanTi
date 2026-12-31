@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="UrbanTi">
+  <rect width="64" height="64" rx="14" fill="#2563EB"/>
+  <path d="M14 20h8v15.5c0 3.6 2.4 6 5.8 6s5.8-2.4 5.8-6V20h8v15.8C41.6 44 36.8 49 27.8 49S14 44 14 35.8V20Z" fill="#fff"/>
+  <path d="M42 20h9v5h-9z" fill="#EA580C"/>
+</svg>
