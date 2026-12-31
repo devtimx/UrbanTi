@@ -1,0 +1,16 @@
+node_modules
+**/node_modules
+dist
+**/dist
+.git
+.github
+*.log
+.env
+**/.env
+*.sqlite
+*.sqlite-*
+*.sqlite-shm
+*.sqlite-wal
+coverage
+apps/client-app/src-tauri/target
+apps/client-app/src-tauri/gen

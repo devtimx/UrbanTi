@@ -69,7 +69,9 @@ export function CashShiftPage() {
   const services = useServices();
   const queryClient = useQueryClient();
   const { printer } = usePrinter();
-  const { operatorUserId, terminalId } = useSessionStore();
+  const { session, terminalId } = useSessionStore();
+  const tenantId = session?.tenantId ?? DEFAULT_TENANT_ID;
+  const operatorUserId = session?.userId ?? '';
 
   const [selectedShiftId, setSelectedShiftId] = useState<string | null>(null);
   const [declaredInput, setDeclaredInput] = useState('');
@@ -80,23 +82,23 @@ export function CashShiftPage() {
   const [lastClosedId, setLastClosedId] = useState<string | null>(null);
 
   const openShiftQuery = useQuery({
-    queryKey: ['openShift', terminalId],
-    queryFn: () => findOpenShift(services.db, DEFAULT_TENANT_ID, terminalId),
+    queryKey: ['openShift', tenantId, terminalId],
+    queryFn: () => findOpenShift(services.db, tenantId, terminalId),
     refetchInterval: 15_000,
   });
   const shiftsQuery = useQuery({
-    queryKey: ['shifts', terminalId],
-    queryFn: () => listShifts(services.db, DEFAULT_TENANT_ID, 50),
+    queryKey: ['shifts', tenantId, terminalId],
+    queryFn: () => listShifts(services.db, tenantId, 50),
     refetchInterval: 30_000,
   });
   const operatorsQuery = useQuery({
-    queryKey: ['operators'],
-    queryFn: () => listOperators(services.db, DEFAULT_TENANT_ID),
+    queryKey: ['operators', tenantId],
+    queryFn: () => listOperators(services.db, tenantId),
     staleTime: 60_000,
   });
   const tenantQuery = useQuery({
-    queryKey: ['tenant', DEFAULT_TENANT_ID],
-    queryFn: () => loadTenant(services.db, DEFAULT_TENANT_ID),
+    queryKey: ['tenant', tenantId],
+    queryFn: () => loadTenant(services.db, tenantId),
     staleTime: 5 * 60_000,
   });
 
@@ -118,9 +120,9 @@ export function CashShiftPage() {
   const selectedIsOpen = selectedShiftSummary ? selectedShiftSummary.closedAt === null : false;
 
   const reportQuery = useQuery({
-    queryKey: ['shiftReport', selectedShiftId],
+    queryKey: ['shiftReport', tenantId, selectedShiftId],
     enabled: Boolean(selectedShiftId),
-    queryFn: () => services.getCashShiftReport.execute({ tenantId: DEFAULT_TENANT_ID, shiftId: selectedShiftId ?? '' }),
+    queryFn: () => services.getCashShiftReport.execute({ tenantId, shiftId: selectedShiftId ?? '' }),
     refetchInterval: selectedIsOpen ? 15_000 : false,
   });
   const report: ShiftReportView | null = reportQuery.data ?? null;
@@ -142,7 +144,7 @@ export function CashShiftPage() {
       if (!report) throw new Error('No hay un corte seleccionado');
       const declaredCashCents = parseMxnToCentsStrict(declaredInput, 'Efectivo declarado');
       return services.closeCashShift.execute({
-        tenantId: DEFAULT_TENANT_ID,
+        tenantId,
         shiftId: report.shift.id,
         userId: operatorUserId,
         declaredCashCents,

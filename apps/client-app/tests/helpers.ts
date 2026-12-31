@@ -19,7 +19,7 @@ export async function createTestApp(): Promise<TestApp> {
   const clock = createFixedClock(new Date(2030, 0, 15, 10, 0, 0));
   const secret = new Uint8Array(32).fill(7);
   const qrSigner = createWebCryptoQrSigner(secret);
-  const app = await bootstrapApp({ executor, clock, qrSigner });
+  const app = await bootstrapApp({ executor, clock, qrSigner, terminalId: 'CAJA-01' });
   return {
     ...app,
     executor,

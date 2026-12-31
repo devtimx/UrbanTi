@@ -25,6 +25,15 @@ export interface IdGenerator {
   next(): string;
 }
 
+/**
+ * Salted password/PIN hashing contract. Implementations live in infrastructure
+ * (WebCrypto PBKDF2 in the client) so the domain never depends on crypto APIs.
+ */
+export interface PinHasher {
+  hash(pin: string): Promise<string>;
+  verify(pin: string, encodedHash: string): Promise<boolean>;
+}
+
 export type DomainEvent =
   | {
       type: 'ticket.sold';
@@ -73,6 +82,18 @@ export type DomainEvent =
       declaredCashCents: number;
       differenceCents: number;
       outcome: ShiftOutcome;
+    }
+  | {
+      type: 'ticket.conflict_resolved';
+      occurredAt: string;
+      tenantId: string;
+      tripId: string;
+      physicalTicketId: string;
+      affectedTicketId: string;
+      resolution: 'REASSIGNED' | 'REQUIRES_REASSIGNMENT';
+      previousSeatNumber: number;
+      newSeatNumber: number | null;
+      creditCents: number;
     };
 
 export interface EventBus {

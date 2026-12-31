@@ -1,16 +1,14 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, Outlet } from '@tanstack/react-router';
-import { Printer, Settings2, Wifi, WifiOff } from 'lucide-react';
-import { useState } from 'react';
-import { DEFAULT_TENANT_ID } from '@/app/container';
-import { useServices } from '@/app/services-context';
+import { LogOut, Printer, Settings2, Wifi, WifiOff } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useOnlineStatus } from '@/app/use-connectivity';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
+import { PinLogin } from '@/features/auth/PinLogin';
 import { PrinterProvider, usePrinter } from '@/hardware/printer/printer-context';
 import type { PaperWidth } from '@/hardware/printer/escpos-encoder';
-import { listOperators } from '@/db/queries';
 import { useSessionStore } from '@/store/session-store';
 
 function BrandMark() {
@@ -104,16 +102,24 @@ function PrinterPopover() {
 }
 
 function Shell() {
-  const services = useServices();
   const online = useOnlineStatus();
-  const { operatorUserId, terminalId, setOperator } = useSessionStore();
+  const queryClient = useQueryClient();
+  const { session, terminalId, signOut, refreshValidity } = useSessionStore();
 
-  const operatorsQuery = useQuery({
-    queryKey: ['operators'],
-    queryFn: () => listOperators(services.db, DEFAULT_TENANT_ID),
-    staleTime: 60_000,
-  });
-  const operators = operatorsQuery.data ?? [];
+  useEffect(() => {
+    if (!session) return;
+    const interval = window.setInterval(() => {
+      refreshValidity();
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, [session, refreshValidity]);
+
+  if (!session) return <PinLogin />;
+
+  const handleSignOut = () => {
+    queryClient.clear();
+    signOut();
+  };
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -145,22 +151,27 @@ function Shell() {
             <Badge variant="neutral" className="hidden lg:inline-flex">
               Terminal {terminalId}
             </Badge>
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span className="hidden xl:inline">Operador</span>
-              <select
-                aria-label="Operador de caja"
-                className="h-9 max-w-44 rounded-lg border border-input bg-card px-2 text-sm font-medium text-foreground"
-                value={operatorUserId}
-                onChange={(event) => setOperator(event.target.value)}
-              >
-                {operators.length === 0 ? <option value={operatorUserId}>Operador</option> : null}
-                {operators.map((operator) => (
-                  <option key={operator.id} value={operator.id}>
-                    {operator.fullName} · {operator.role === 'OWNER' ? 'Propietario' : 'Taquilla'}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="hidden items-center gap-2 sm:flex">
+              <div className="text-right leading-tight">
+                <div className="text-sm font-semibold">{session.fullName}</div>
+                <div className="text-[11px] text-muted-foreground">
+                  {session.role === 'OWNER' ? 'Propietario' : 'Taquilla'}
+                </div>
+              </div>
+              <Button variant="outline" size="sm" onClick={handleSignOut} aria-label="Cerrar sesión">
+                <LogOut className="h-4 w-4" />
+                <span className="hidden md:inline">Salir</span>
+              </Button>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className="sm:hidden"
+              onClick={handleSignOut}
+              aria-label="Cerrar sesión"
+            >
+              <LogOut className="h-4 w-4" />
+            </Button>
             <PrinterPopover />
           </div>
         </div>

@@ -1,13 +1,26 @@
 import { Pool } from 'pg';
-import { createApp, type DatabaseHealthCheck } from './app';
+import {
+  AuthenticateWithPinUseCase,
+  ReconcileSyncedPosTicketUseCase,
+  type Clock,
+  type IdGenerator,
+} from '@urbanti/shared-domain';
+import { createApp, type ApiServices, type DatabaseHealthCheck } from './app';
+import { createAccessTokenService } from './auth/token-service';
 import { loadConfig } from './config';
+import { createPostgresClient } from './db/client';
+import { createPostgresUnitOfWork } from './db/unit-of-work';
+import { createNodePinHasher } from './infra/pin-pbkdf2';
+import { createNodeQrTokenSigner } from './infra/qr-token';
+import { createUuidV7Generator } from './infra/uuidv7';
 
 async function main(): Promise<void> {
   const config = loadConfig();
   let pool: Pool | undefined;
   let database: DatabaseHealthCheck | undefined;
+  let services: ApiServices | undefined;
 
-  if (config.databaseUrl) {
+  if (config.databaseUrl && config.jwtSecret && config.qrSigningSecret) {
     const currentPool = new Pool({
       connectionString: config.databaseUrl,
       max: 10,
@@ -25,9 +38,36 @@ async function main(): Promise<void> {
         await currentPool.query('SELECT 1');
       },
     };
+
+    const clock: Clock = { now: () => new Date() };
+    const ids: IdGenerator = createUuidV7Generator();
+    const db = createPostgresClient(currentPool);
+    const uow = createPostgresUnitOfWork(db);
+    const tokenService = createAccessTokenService({
+      secret: config.jwtSecret,
+      issuer: config.jwtIssuer,
+      audience: config.jwtAudience,
+      ttlSeconds: config.accessTokenTtlSeconds,
+    });
+
+    services = {
+      tokenService,
+      authenticateWithPin: new AuthenticateWithPinUseCase({
+        uow,
+        clock,
+        ids,
+        pinHasher: createNodePinHasher(),
+      }),
+      reconcileSyncedTicket: new ReconcileSyncedPosTicketUseCase({
+        uow,
+        clock,
+        ids,
+        qrSigner: createNodeQrTokenSigner(config.qrSigningSecret),
+      }),
+    };
   }
 
-  const app = createApp({ database });
+  const app = createApp({ database, services });
   const server = app.listen(config.port, config.host, () => {
     console.log(
       `[urbanti-api] escuchando en http://${config.host}:${config.port} (${config.nodeEnv})`,

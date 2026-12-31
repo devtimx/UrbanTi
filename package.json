@@ -14,12 +14,22 @@
     "dev": "npm run dev -w @urbanti/client-app",
     "dev:api": "npm run dev -w @urbanti/api-server",
     "db:generate:sqlite": "npm run db:generate:sqlite -w @urbanti/client-app",
-    "db:generate:pg": "npm run db:generate:pg -w @urbanti/api-server"
+    "db:generate:pg": "npm run db:generate:pg -w @urbanti/api-server",
+    "docker:e2e": "docker compose down -v && docker compose --profile e2e up --build --abort-on-container-exit --exit-code-from e2e",
+    "docker:down": "docker compose down -v"
   },
   "devDependencies": {
-    "typescript": "~5.9.3"
+    "typescript": "^7.1.2"
+  },
+  "overrides": {
+    "@esbuild-kit/core-utils": {
+      "esbuild": "^0.28.2"
+    },
+    "workbox-build": {
+      "glob": "^15.0.20"
+    }
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.12.0"
   }
 }

@@ -1,10 +1,122 @@
 import { z } from 'zod';
 import { DomainError } from './errors';
-import { PASSENGER_TYPES, PAYMENT_METHODS, SALE_CHANNELS } from './types';
+import {
+  PASSENGER_TYPES,
+  PAYMENT_METHODS,
+  PAYMENT_STATUSES,
+  SALE_CHANNELS,
+  TICKET_STATUSES,
+} from './types';
 
 const idSchema = z.string().trim().min(1).max(128);
 const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
 const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Expected HH:mm');
+
+/** Terminal IDs are used as folio prefixes, so only uppercase safe characters are allowed. */
+export const TERMINAL_ID_PATTERN = /^[A-Z0-9][A-Z0-9-]{1,11}$/;
+export const terminalIdSchema = z
+  .string()
+  .trim()
+  .regex(TERMINAL_ID_PATTERN, 'Expected terminal id like CAJA-01');
+export const PIN_PATTERN = /^\d{4,8}$/;
+
+export const pinLoginInputSchema = z.object({
+  tenantId: idSchema,
+  userId: idSchema,
+  pin: z.string().regex(PIN_PATTERN, 'PIN must be 4 to 8 digits'),
+  terminalId: terminalIdSchema,
+});
+export type PinLoginInput = z.infer<typeof pinLoginInputSchema>;
+
+const isoDateTimeSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((value) => Number.isFinite(Date.parse(value)), 'Expected an ISO-8601 timestamp');
+
+export const syncedPosTicketSchema = z
+  .object({
+    id: idSchema,
+    tenantId: idSchema,
+    tripId: idSchema,
+    saleGroupId: idSchema,
+    saleIdempotencyKey: z.string().trim().min(8).max(128),
+    cashShiftId: idSchema.nullable(),
+    folio: z.string().trim().min(1).max(64),
+    seatNumber: z.number().int().min(1).max(200),
+    originStopId: idSchema,
+    destinationStopId: idSchema,
+    passengerName: z.string().trim().min(5, 'Full passenger name is required for traveler insurance').max(160),
+    passengerPhone: z
+      .string()
+      .trim()
+      .regex(/^[0-9+\-\s()]{7,20}$/, 'Invalid phone number')
+      .nullable(),
+    passengerType: z.enum(PASSENGER_TYPES),
+    priceCents: z.number().int().min(0).max(100_000_000),
+    taxRateBps: z.number().int().min(0).max(10000),
+    taxCents: z.number().int().min(0).max(100_000_000),
+    paymentMethod: z.enum(PAYMENT_METHODS),
+    paymentStatus: z.enum(PAYMENT_STATUSES),
+    saleChannel: z.literal('POS_OFFLINE'),
+    status: z.enum(TICKET_STATUSES),
+    qrToken: z.string().trim().min(1).max(4096),
+    boardedAt: isoDateTimeSchema.nullable(),
+    terminalId: terminalIdSchema.nullable(),
+    createdByUserId: idSchema.nullable(),
+    createdAt: isoDateTimeSchema,
+    updatedAt: isoDateTimeSchema,
+    deletedAt: isoDateTimeSchema.nullable(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.taxCents > value.priceCents) {
+      ctx.addIssue({ code: 'custom', path: ['taxCents'], message: 'taxCents cannot exceed priceCents' });
+    }
+    if (value.paymentMethod === 'MERCADOPAGO' || value.paymentMethod === 'CONEKTA') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['paymentMethod'],
+        message: 'Online payment gateways cannot be used as POS payment method',
+      });
+    }
+  });
+export type SyncedPosTicket = z.infer<typeof syncedPosTicketSchema>;
+
+export const reconcileSyncedPosTicketInputSchema = z
+  .object({
+    tenantId: idSchema,
+    actorUserId: idSchema,
+    terminalId: terminalIdSchema,
+    ticket: syncedPosTicketSchema,
+  })
+  .superRefine((value, ctx) => {
+    if (value.ticket.tenantId !== value.tenantId) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ticket', 'tenantId'],
+        message: 'Ticket tenantId must match the upload tenant',
+      });
+    }
+    if (value.ticket.terminalId !== value.terminalId) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ticket', 'terminalId'],
+        message: 'Ticket terminalId must match the uploading terminal',
+      });
+    }
+  });
+export type ReconcileSyncedPosTicketInput = z.infer<typeof reconcileSyncedPosTicketInputSchema>;
+
+/**
+ * PowerSync/terminal upload batch. Tenant, actor and terminal are NOT taken
+ * from this payload: the API derives them from the signed bearer token.
+ */
+export const syncUploadBatchSchema = z
+  .object({
+    tickets: z.array(syncedPosTicketSchema).min(1).max(25),
+  })
+  .strict();
+export type SyncUploadBatch = z.infer<typeof syncUploadBatchSchema>;
 
 export const sellTicketInputSchema = z
   .object({
@@ -24,7 +136,7 @@ export const sellTicketInputSchema = z
     paymentMethod: z.enum(PAYMENT_METHODS),
     saleChannel: z.enum(SALE_CHANNELS),
     cashReceivedCents: z.number().int().min(0).max(100_000_000).optional(),
-    terminalId: idSchema.optional(),
+    terminalId: terminalIdSchema.optional(),
     operatorUserId: idSchema.optional(),
     idempotencyKey: z.string().trim().min(8).max(128),
   })
@@ -58,7 +170,7 @@ export type SellTicketInput = z.infer<typeof sellTicketInputSchema>;
 
 export const openCashShiftInputSchema = z.object({
   tenantId: idSchema,
-  terminalId: idSchema,
+  terminalId: terminalIdSchema,
   userId: idSchema,
   openingCashCents: z.number().int().min(0).max(100_000_000),
 });

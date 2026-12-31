@@ -1,10 +1,12 @@
 import {
+  AuthenticateWithPinUseCase,
   CloseCashShiftUseCase,
   DispatchTripUseCase,
   GetCashShiftReportUseCase,
   OpenCashShiftUseCase,
   SellTicketUseCase,
   type Clock,
+  type PinHasher,
   type QrTokenSigner,
 } from '@urbanti/shared-domain';
 import type { AppDatabase } from '@/db/client';
@@ -15,11 +17,20 @@ import { SEED_TENANT_ID, seedDatabase } from '@/db/seed';
 import { DrizzleUnitOfWork } from '@/db/unit-of-work';
 import { systemClock } from '@/infra/clock';
 import { SimpleEventBus } from '@/infra/event-bus';
+import { createWebCryptoPinHasher } from '@/infra/pin-pbkdf2';
 import { createWebCryptoQrSigner, getOrCreateLocalQrSecret } from '@/infra/qr-crypto';
+import { FALLBACK_TERMINAL_ID, getOrCreateTerminalId } from '@/infra/terminal';
 import { createIdGenerator } from '@/infra/uuidv7';
 
 export const DEFAULT_TENANT_ID = SEED_TENANT_ID;
-export const DEFAULT_TERMINAL_ID = 'CAJA-01';
+export const DEFAULT_TERMINAL_ID = FALLBACK_TERMINAL_ID;
+
+export interface CoreServiceOptions {
+  qrSigner?: QrTokenSigner;
+  clock?: Clock;
+  terminalId?: string;
+  pinHasher?: PinHasher;
+}
 
 export interface CoreServices {
   executor: SqliteExecutor;
@@ -27,6 +38,9 @@ export interface CoreServices {
   uow: DrizzleUnitOfWork;
   events: SimpleEventBus;
   qrSigner: QrTokenSigner;
+  terminalId: string;
+  pinHasher: PinHasher;
+  authenticateWithPin: AuthenticateWithPinUseCase;
   sellTicket: SellTicketUseCase;
   openCashShift: OpenCashShiftUseCase;
   closeCashShift: CloseCashShiftUseCase;
@@ -38,16 +52,15 @@ export interface CoreServices {
  * Composition root shared by Tauri desktop/mobile and the Web PWA. The only
  * platform-specific seam is the SqliteExecutor implementation.
  */
-export function createCoreServices(
-  executor: SqliteExecutor,
-  options: { qrSigner?: QrTokenSigner; clock?: Clock } = {},
-): CoreServices {
+export function createCoreServices(executor: SqliteExecutor, options: CoreServiceOptions = {}): CoreServices {
   const db = createDrizzleClient(executor);
   const uow = new DrizzleUnitOfWork(db, executor);
   const clock = options.clock ?? systemClock;
   const ids = createIdGenerator(() => clock.now());
   const events = new SimpleEventBus();
   const qrSigner = options.qrSigner ?? createWebCryptoQrSigner(getOrCreateLocalQrSecret());
+  const terminalId = options.terminalId ?? getOrCreateTerminalId();
+  const pinHasher = options.pinHasher ?? createWebCryptoPinHasher();
   const cashShiftDeps = { uow, clock, ids, events };
   const saleDeps = { uow, clock, ids, qrSigner, events };
 
@@ -57,6 +70,9 @@ export function createCoreServices(
     uow,
     events,
     qrSigner,
+    terminalId,
+    pinHasher,
+    authenticateWithPin: new AuthenticateWithPinUseCase({ uow, clock, ids, pinHasher }),
     sellTicket: new SellTicketUseCase(saleDeps),
     openCashShift: new OpenCashShiftUseCase(cashShiftDeps),
     closeCashShift: new CloseCashShiftUseCase(cashShiftDeps),
@@ -93,13 +109,18 @@ export interface BootstrapResult extends CoreServices {
 
 /** Opens local storage, applies pending migrations, seeds first-run catalog and wires use cases. */
 export async function bootstrapApp(
-  options: { executor?: SqliteExecutor; clock?: Clock; qrSigner?: QrTokenSigner } = {},
+  options: CoreServiceOptions & { executor?: SqliteExecutor } = {},
 ): Promise<BootstrapResult> {
   const executor = options.executor ?? (await createBrowserExecutor());
   const clock = options.clock ?? systemClock;
   await runSqliteMigrations(executor);
   const db = createDrizzleClient(executor);
   const seeded = await seedDatabase(executor, db, { now: clock.now() });
-  const core = createCoreServices(executor, { clock, qrSigner: options.qrSigner });
+  const core = createCoreServices(executor, {
+    clock,
+    qrSigner: options.qrSigner,
+    terminalId: options.terminalId,
+    pinHasher: options.pinHasher,
+  });
   return { ...core, seeded };
 }

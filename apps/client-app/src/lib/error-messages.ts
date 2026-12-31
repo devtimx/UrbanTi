@@ -22,6 +22,8 @@ const MESSAGES: Partial<Record<AppErrorCode, string>> = {
   TENANT_MISMATCH: 'La operación no pertenece a esta empresa.',
   IDEMPOTENCY_KEY_CONFLICT: 'Esta venta ya se registró con datos distintos. Revisa el último boleto emitido.',
   FILL_CAPACITY_THRESHOLD_NOT_REACHED: 'La corrida aún no alcanza el cupo mínimo para salir.',
+  INVALID_PIN: 'PIN incorrecto. Verifica tu clave e intenta de nuevo.',
+  AUTH_LOCKED: 'Demasiados intentos fallidos. La terminal está bloqueada temporalmente; espera unos minutos.',
 };
 
 export function describeError(error: unknown): string {
@@ -32,6 +34,14 @@ export function describeError(error: unknown): string {
       if (first && error.message === 'Invalid input') {
         return `${MESSAGES.VALIDATION_ERROR ?? 'Datos inválidos'} (${translateZodMessage(first)})`;
       }
+    }
+    if (error.code === 'INVALID_PIN' && typeof error.details?.remainingAttempts === 'number') {
+      const remaining = error.details.remainingAttempts;
+      return `PIN incorrecto. ${remaining === 1 ? 'Te queda 1 intento' : `Te quedan ${remaining} intentos`} antes de bloquear la terminal.`;
+    }
+    if (error.code === 'AUTH_LOCKED' && typeof error.details?.retryAfterSeconds === 'number') {
+      const minutes = Math.max(1, Math.ceil(error.details.retryAfterSeconds / 60));
+      return `Demasiados intentos fallidos. Intenta de nuevo en ${minutes} ${minutes === 1 ? 'minuto' : 'minutos'}.`;
     }
     return MESSAGES[error.code] ?? 'No se pudo completar la operación.';
   }
@@ -46,6 +56,8 @@ function translateZodMessage(message: string): string {
     'Origin and destination must differ': 'origen y destino deben ser distintos',
     'Seat numbers must be unique within a sale': 'asientos duplicados',
     'Too small: expected string to have >=5 characters': 'nombre demasiado corto',
+    'PIN must be 4 to 8 digits': 'el PIN debe tener de 4 a 8 dígitos',
+    'Expected terminal id like CAJA-01': 'identificador de terminal inválido',
   };
   return dictionary[message] ?? message;
 }

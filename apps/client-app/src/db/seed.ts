@@ -38,6 +38,20 @@ export const SEED_TRIP_FIXED_PM_ID = '01900000-0000-7000-8000-000000000503';
 export const SEED_TRIP_FIXED_TOMORROW_ID = '01900000-0000-7000-8000-000000000504';
 export const SEED_TRIP_FILL_ID = '01900000-0000-7000-8000-000000000511';
 
+/** Demo-only PINs for the first-run seed; replace with real user enrollment before production. */
+export const SEED_DEMO_PINS = {
+  owner: '246810',
+  dispatcher: '135790',
+  driver: '112233',
+} as const;
+
+/** Precomputed PBKDF2-SHA256 (600k iterations) hashes for the demo PINs above. */
+const SEED_DEMO_PIN_HASHES = {
+  owner: 'pbkdf2_sha256$600000$ms3MAiprxKci36mMBgUfCA==$RycwdJ9tq7zJOWux1o5ivrAVElSMPJyI4NZyLYlgvKI=',
+  dispatcher: 'pbkdf2_sha256$600000$pB4JbZwLAWc9+haoNxv3vQ==$NVEhQsuzmDjeqlSScuz8dQy2O/qDVr8BfliV/MuV4Os=',
+  driver: 'pbkdf2_sha256$600000$nr6M9NzXGlbxI3f7O8o0Rw==$AvDUoBt2REqwGhXNOS6ooSxHWz4zxQ19lG7Z126+yDo=',
+} as const;
+
 function formatLocalDate(date: Date): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -165,22 +179,21 @@ export async function seedDatabase(
         ...base(SEED_OWNER_ID),
         fullName: 'Laura Mendoza',
         role: 'OWNER',
-        // Phase 1 local operator selection; Argon2id PIN enrollment lands with identity module.
-        pinHash: 'LOCKED_NO_PIN_CONFIGURED',
+        pinHash: SEED_DEMO_PIN_HASHES.owner,
         isActive: true,
       },
       {
         ...base(SEED_DISPATCHER_ID),
         fullName: 'Ana Torres',
         role: 'DISPATCHER',
-        pinHash: 'LOCKED_NO_PIN_CONFIGURED',
+        pinHash: SEED_DEMO_PIN_HASHES.dispatcher,
         isActive: true,
       },
       {
         ...base(SEED_DRIVER_USER_ID),
         fullName: 'Luis Ramirez',
         role: 'DRIVER',
-        pinHash: 'LOCKED_NO_PIN_CONFIGURED',
+        pinHash: SEED_DEMO_PIN_HASHES.driver,
         isActive: true,
       },
     ]);

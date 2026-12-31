@@ -78,7 +78,9 @@ export function PosPage() {
   const services = useServices();
   const queryClient = useQueryClient();
   const { printer } = usePrinter();
-  const { operatorUserId, terminalId } = useSessionStore();
+  const { session, terminalId } = useSessionStore();
+  const tenantId = session?.tenantId ?? DEFAULT_TENANT_ID;
+  const operatorUserId = session?.userId ?? '';
 
   const cart = usePosCart();
   const {
@@ -103,23 +105,23 @@ export function PosPage() {
   const [submitting, setSubmitting] = useState(false);
 
   const todayQuery = useQuery({
-    queryKey: ['tripBoard', today],
-    queryFn: () => loadTripBoard(services.db, DEFAULT_TENANT_ID, today),
+    queryKey: ['tripBoard', tenantId, today],
+    queryFn: () => loadTripBoard(services.db, tenantId, today),
     refetchInterval: 15_000,
   });
   const tomorrowQuery = useQuery({
-    queryKey: ['tripBoard', tomorrow],
-    queryFn: () => loadTripBoard(services.db, DEFAULT_TENANT_ID, tomorrow),
+    queryKey: ['tripBoard', tenantId, tomorrow],
+    queryFn: () => loadTripBoard(services.db, tenantId, tomorrow),
     refetchInterval: 30_000,
   });
   const openShiftQuery = useQuery({
-    queryKey: ['openShift', terminalId],
-    queryFn: () => findOpenShift(services.db, DEFAULT_TENANT_ID, terminalId),
+    queryKey: ['openShift', tenantId, terminalId],
+    queryFn: () => findOpenShift(services.db, tenantId, terminalId),
     refetchInterval: 15_000,
   });
   const tenantQuery = useQuery({
-    queryKey: ['tenant', DEFAULT_TENANT_ID],
-    queryFn: () => loadTenant(services.db, DEFAULT_TENANT_ID),
+    queryKey: ['tenant', tenantId],
+    queryFn: () => loadTenant(services.db, tenantId),
     staleTime: 5 * 60_000,
   });
 
@@ -261,12 +263,12 @@ export function PosPage() {
       const tenant =
         tenantQuery.data ??
         (await queryClient.fetchQuery({
-          queryKey: ['tenant', DEFAULT_TENANT_ID],
-          queryFn: () => loadTenant(services.db, DEFAULT_TENANT_ID),
+          queryKey: ['tenant', tenantId],
+          queryFn: () => loadTenant(services.db, tenantId),
         })) ??
         null;
       const result = await services.sellTicket.execute({
-        tenantId: DEFAULT_TENANT_ID,
+        tenantId,
         tripId: currentItem.trip.id,
         seatNumbers: cartSeatNumbers,
         originStopId: cartOriginStopId,

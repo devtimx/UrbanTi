@@ -6,28 +6,32 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "start": "node dist/server.js",
-    "build": "tsc --noEmit && esbuild src/server.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server.js --external:express --external:pg --external:drizzle-orm --external:drizzle-orm/* --external:zod",
+    "build": "tsc --noEmit && npm run build:bundle",
+    "build:bundle": "esbuild src/server.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server.js --external:express --external:pg --external:drizzle-orm --external:drizzle-orm/* --external:zod --external:jose && esbuild src/db/migrate.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/migrate.js --external:pg --external:drizzle-orm --external:drizzle-orm/* --external:zod --external:jose && esbuild src/db/seed.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/seed.js --external:pg --external:drizzle-orm --external:drizzle-orm/* --external:zod --external:jose",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "db:generate:pg": "drizzle-kit generate --config=drizzle.config.ts"
+    "db:generate:pg": "drizzle-kit generate --config=drizzle.config.ts",
+    "db:migrate": "tsx src/db/migrate.ts",
+    "db:seed": "tsx src/db/seed.ts"
   },
   "dependencies": {
     "@urbanti/shared-domain": "*",
     "drizzle-orm": "^0.45.4",
-    "express": "^5.1.0",
-    "pg": "^8.16.0",
+    "express": "^5.3.0",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/express": "^5.0.3",
-    "@types/node": "^24.10.0",
-    "@types/pg": "^8.15.5",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "drizzle-kit": "^0.31.11",
-    "esbuild": "^0.25.0",
-    "tsx": "^4.20.0",
-    "typescript": "~5.9.3",
-    "vitest": "^3.2.7",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
     "yaml": "^2.8.0"
   }
 }

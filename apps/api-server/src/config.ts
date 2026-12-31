@@ -13,11 +13,21 @@ const postgresUrl = z
     }
   }, 'DATABASE_URL debe ser una URL postgres:// o postgresql:// valida');
 
+const secretSchema = z
+  .string()
+  .trim()
+  .min(32, 'debe tener al menos 32 caracteres');
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().trim().min(1).default('127.0.0.1'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   DATABASE_URL: postgresUrl.optional(),
+  JWT_SECRET: secretSchema.optional(),
+  QR_SIGNING_SECRET: secretSchema.optional(),
+  JWT_ISSUER: z.string().trim().min(1).max(200).default('urbanti-api'),
+  JWT_AUDIENCE: z.string().trim().min(1).max(200).default('urbanti'),
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(43_200).default(3600),
 });
 
 export interface AppConfig {
@@ -25,12 +35,18 @@ export interface AppConfig {
   host: string;
   port: number;
   databaseUrl: string | undefined;
+  jwtSecret: string | undefined;
+  qrSigningSecret: string | undefined;
+  jwtIssuer: string;
+  jwtAudience: string;
+  accessTokenTtlSeconds: number;
 }
 
 /**
  * Parses and validates runtime configuration. Fails fast with a sanitized
  * message (never echoes secret values) so misconfiguration never boots a
- * half-working API server.
+ * half-working API server. When PostgreSQL is configured, both signing secrets
+ * are mandatory because auth/sync routes are mounted together with the DB.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = envSchema.safeParse({
@@ -38,6 +54,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     HOST: env.HOST,
     PORT: env.PORT,
     DATABASE_URL: env.DATABASE_URL,
+    JWT_SECRET: env.JWT_SECRET,
+    QR_SIGNING_SECRET: env.QR_SIGNING_SECRET,
+    JWT_ISSUER: env.JWT_ISSUER,
+    JWT_AUDIENCE: env.JWT_AUDIENCE,
+    ACCESS_TOKEN_TTL_SECONDS: env.ACCESS_TOKEN_TTL_SECONDS,
   });
 
   if (!parsed.success) {
@@ -47,9 +68,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error(`Configuracion invalida: ${issues}`);
   }
 
-  const { NODE_ENV, HOST, PORT, DATABASE_URL } = parsed.data;
+  const {
+    NODE_ENV,
+    HOST,
+    PORT,
+    DATABASE_URL,
+    JWT_SECRET,
+    QR_SIGNING_SECRET,
+    JWT_ISSUER,
+    JWT_AUDIENCE,
+    ACCESS_TOKEN_TTL_SECONDS,
+  } = parsed.data;
+
   if (NODE_ENV === 'production' && !DATABASE_URL) {
     throw new Error('Configuracion invalida: DATABASE_URL es obligatoria en produccion');
+  }
+  if (DATABASE_URL && (!JWT_SECRET || !QR_SIGNING_SECRET)) {
+    throw new Error(
+      'Configuracion invalida: JWT_SECRET y QR_SIGNING_SECRET son obligatorias cuando DATABASE_URL esta configurada',
+    );
   }
 
   return {
@@ -57,5 +94,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     host: HOST,
     port: PORT,
     databaseUrl: DATABASE_URL,
+    jwtSecret: JWT_SECRET,
+    qrSigningSecret: QR_SIGNING_SECRET,
+    jwtIssuer: JWT_ISSUER,
+    jwtAudience: JWT_AUDIENCE,
+    accessTokenTtlSeconds: ACCESS_TOKEN_TTL_SECONDS,
   };
 }

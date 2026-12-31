@@ -53,7 +53,7 @@ describe('SellTicketUseCase (offline POS)', () => {
 
     const [ticket] = result.tickets;
     expect(ticket).toMatchObject({
-      folio: 'URB-2030-000001',
+      folio: 'URB-TERM-01-2030-000001',
       seatNumber: 3,
       originStopId: STOP_S1,
       destinationStopId: STOP_S2,
@@ -80,13 +80,13 @@ describe('SellTicketUseCase (offline POS)', () => {
       sn: 3,
       os: STOP_S1,
       ds: STOP_S2,
-      folio: 'URB-2030-000001',
+      folio: 'URB-TERM-01-2030-000001',
     });
     expect(ticket!.qrToken.startsWith('URBT1.')).toBe(true);
 
     const audit = h.store.auditLogs.find((entry) => entry.action === 'ticket.sold');
     expect(audit).toMatchObject({ entityId: ticket!.id, actorUserId: DISPATCHER_ID });
-    expect(JSON.parse(audit!.metadataJson)).toMatchObject({ folio: 'URB-2030-000001', totalCents: 2000 });
+    expect(JSON.parse(audit!.metadataJson)).toMatchObject({ folio: 'URB-TERM-01-2030-000001', totalCents: 2000 });
     expect(h.events.some((event) => event.type === 'ticket.sold')).toBe(true);
   });
 
@@ -96,7 +96,7 @@ describe('SellTicketUseCase (offline POS)', () => {
     const earlier = await h.sellTicket.execute(
       saleInput({ seatNumbers: [3], originStopId: STOP_S0, destinationStopId: STOP_S1 }),
     );
-    expect(earlier.tickets[0]?.folio).toBe('URB-2030-000002');
+    expect(earlier.tickets[0]?.folio).toBe('URB-TERM-01-2030-000002');
     // Adjacent later leg: [P2,P3) does not overlap earlier legs
     await h.sellTicket.execute(
       saleInput({ seatNumbers: [3], originStopId: STOP_S2, destinationStopId: STOP_S3 }),
@@ -130,7 +130,11 @@ describe('SellTicketUseCase (offline POS)', () => {
     const result = await h.sellTicket.execute(input);
     expect(result.tickets).toHaveLength(3);
     expect(new Set(result.tickets.map((t) => t.saleGroupId)).size).toBe(1);
-    expect(result.tickets.map((t) => t.folio)).toEqual(['URB-2030-000001', 'URB-2030-000002', 'URB-2030-000003']);
+    expect(result.tickets.map((t) => t.folio)).toEqual([
+      'URB-TERM-01-2030-000001',
+      'URB-TERM-01-2030-000002',
+      'URB-TERM-01-2030-000003',
+    ]);
     expect(result.totalCents).toBe(6000);
     expect(result.taxCents).toBe(828);
     expect(result.subtotalCents).toBe(5172);
@@ -223,6 +227,19 @@ describe('SellTicketUseCase (offline POS)', () => {
       h.sellTicket.execute(saleInput({ destinationStopId: 'stop-unknown' })),
       'INVALID_SEGMENT',
     );
+    await expectDomainError(
+      h.sellTicket.execute(saleInput({ terminalId: 'caja 01' })),
+      'VALIDATION_ERROR',
+    );
+    await expectDomainError(
+      h.openShift.execute({
+        tenantId: TENANT_ID,
+        terminalId: 'terminal-demasiado-largo',
+        userId: DISPATCHER_ID,
+        openingCashCents: 0,
+      }),
+      'VALIDATION_ERROR',
+    );
   });
 
   it('closes sales for FIXED_SCHEDULE at cutoff minutes before departure', async () => {
@@ -283,6 +300,7 @@ describe('SellTicketUseCase (offline POS)', () => {
       idempotencyKey: newIdempotencyKey('online'),
     });
     expect(result.tickets[0]).toMatchObject({
+      folio: 'URB-WEB-2030-000001',
       paymentStatus: 'PENDING',
       paymentMethod: 'MERCADOPAGO',
       saleChannel: 'WEB_PWA',
@@ -297,5 +315,28 @@ describe('SellTicketUseCase (offline POS)', () => {
       h.sellTicket.execute(saleInput({ seatNumbers: [6], cashReceivedCents: 5000 })),
       'SEAT_NOT_AVAILABLE_FOR_SEGMENT',
     );
+  });
+
+  it('isolates folio sequences per terminal so offline terminals never collide when syncing', async () => {
+    const otherTerminal = 'CAJA-02';
+    await h.openShift.execute({
+      tenantId: TENANT_ID,
+      terminalId: otherTerminal,
+      userId: DISPATCHER_ID,
+      openingCashCents: 0,
+    });
+    const first = await h.sellTicket.execute(
+      saleInput({ seatNumbers: [1], terminalId: TERMINAL_ID, cashReceivedCents: 10000 }),
+    );
+    const second = await h.sellTicket.execute(
+      saleInput({ seatNumbers: [2], terminalId: otherTerminal, cashReceivedCents: 10000 }),
+    );
+    const third = await h.sellTicket.execute(
+      saleInput({ seatNumbers: [4], terminalId: TERMINAL_ID, cashReceivedCents: 10000 }),
+    );
+    expect(first.tickets[0]?.folio).toBe('URB-TERM-01-2030-000001');
+    expect(second.tickets[0]?.folio).toBe('URB-CAJA-02-2030-000001');
+    expect(third.tickets[0]?.folio).toBe('URB-TERM-01-2030-000002');
+    expect(new Set([first, second, third].map((sale) => sale.tickets[0]!.folio)).size).toBe(3);
   });
 });

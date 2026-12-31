@@ -1,15 +1,18 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
+  AuthenticateWithPinUseCase,
   CloseCashShiftUseCase,
   DispatchTripUseCase,
   GetCashShiftReportUseCase,
   OpenCashShiftUseCase,
+  ReconcileSyncedPosTicketUseCase,
   SellTicketUseCase,
   createSprinter19Layout,
   createUrvan15Layout,
   type Clock,
   type DomainEvent,
   type IdGenerator,
+  type PinHasher,
   type QrTokenSigner,
   type QrTokenVerifier,
   type Route,
@@ -18,6 +21,7 @@ import {
   type Tenant,
   type Ticket,
   type Trip,
+  type UnitOfWork,
   type User,
   type Vehicle,
 } from '../src';
@@ -31,6 +35,12 @@ export const OWNER_ID = 'user-owner';
 export const DISPATCHER_ID = 'user-dispatcher';
 export const DRIVER_ID = 'user-driver';
 export const INACTIVE_USER_ID = 'user-inactive';
+export const TEST_PINS = {
+  owner: '246810',
+  dispatcher: '135790',
+  driver: '112233',
+  inactive: '999999',
+} as const;
 export const ROUTE_FIXED_ID = 'route-fixed';
 export const ROUTE_FILL_ID = 'route-fill';
 export const VEHICLE_URVAN_ID = 'vehicle-urvan';
@@ -71,11 +81,15 @@ export function createNodeQrSigner(secret: string): QrTokenSigner & QrTokenVerif
 
 export interface TestHarness {
   store: InMemoryStore;
+  uow: UnitOfWork;
   setNow(date: Date): void;
   now(): Date;
   ids: IdGenerator;
+  pinHasher: PinHasher;
   qr: QrTokenSigner & QrTokenVerifier;
   events: DomainEvent[];
+  authenticateWithPin: AuthenticateWithPinUseCase;
+  reconcileSyncedTicket: ReconcileSyncedPosTicketUseCase;
   sellTicket: SellTicketUseCase;
   openShift: OpenCashShiftUseCase;
   closeShift: CloseCashShiftUseCase;
@@ -100,10 +114,22 @@ export function seedCatalog(store: InMemoryStore): void {
   store.tenants.push(tenant, otherTenant);
 
   const users: User[] = [
-    { ...base(OWNER_ID), fullName: 'Laura Mendoza', role: 'OWNER', pinHash: 'hash', isActive: true },
-    { ...base(DISPATCHER_ID), fullName: 'Ana Torres', role: 'DISPATCHER', pinHash: 'hash', isActive: true },
-    { ...base(DRIVER_ID), fullName: 'Luis Ramirez', role: 'DRIVER', pinHash: 'hash', isActive: true },
-    { ...base(INACTIVE_USER_ID), fullName: 'Usuario Baja', role: 'DISPATCHER', pinHash: 'hash', isActive: false },
+    { ...base(OWNER_ID), fullName: 'Laura Mendoza', role: 'OWNER', pinHash: `hash:${TEST_PINS.owner}`, isActive: true },
+    {
+      ...base(DISPATCHER_ID),
+      fullName: 'Ana Torres',
+      role: 'DISPATCHER',
+      pinHash: `hash:${TEST_PINS.dispatcher}`,
+      isActive: true,
+    },
+    { ...base(DRIVER_ID), fullName: 'Luis Ramirez', role: 'DRIVER', pinHash: `hash:${TEST_PINS.driver}`, isActive: true },
+    {
+      ...base(INACTIVE_USER_ID),
+      fullName: 'Usuario Baja',
+      role: 'DISPATCHER',
+      pinHash: `hash:${TEST_PINS.inactive}`,
+      isActive: false,
+    },
   ];
   store.users.push(...users);
 
@@ -251,16 +277,28 @@ export function makeHarness(): TestHarness {
     },
   };
   const uow = createInMemoryUnitOfWork(store);
+  const pinHasher: PinHasher = {
+    async hash(pin) {
+      return `hash:${pin}`;
+    },
+    async verify(pin, encodedHash) {
+      return encodedHash === `hash:${pin}`;
+    },
+  };
 
   return {
     store,
+    uow,
     setNow: (date: Date) => {
       current = new Date(date.getTime());
     },
     now: () => new Date(current.getTime()),
     ids,
+    pinHasher,
     qr,
     events,
+    authenticateWithPin: new AuthenticateWithPinUseCase({ uow, clock, ids, pinHasher }),
+    reconcileSyncedTicket: new ReconcileSyncedPosTicketUseCase({ uow, clock, ids, qrSigner: qr, events: eventBus }),
     sellTicket: new SellTicketUseCase({ uow, clock, ids, qrSigner: qr, events: eventBus }),
     openShift: new OpenCashShiftUseCase({ uow, clock, ids, events: eventBus }),
     closeShift: new CloseCashShiftUseCase({ uow, clock, ids, events: eventBus }),

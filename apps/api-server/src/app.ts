@@ -1,4 +1,8 @@
 import express, { type Express } from 'express';
+import type { AuthenticateWithPinUseCase, ReconcileSyncedPosTicketUseCase } from '@urbanti/shared-domain';
+import type { AccessTokenService } from './auth/token-service';
+import { createAuthRouter } from './http/auth-routes';
+import { createSyncRouter } from './http/sync-routes';
 import {
   buildProblem,
   createErrorHandler,
@@ -15,17 +19,27 @@ export interface DatabaseHealthCheck {
   ping(): Promise<void>;
 }
 
+/**
+ * Domain services required to expose authenticated/auth endpoints. Tests inject
+ * in-memory-backed use cases; production wires PostgreSQL repositories.
+ */
+export interface ApiServices {
+  tokenService: AccessTokenService;
+  authenticateWithPin: Pick<AuthenticateWithPinUseCase, 'execute'>;
+  reconcileSyncedTicket: Pick<ReconcileSyncedPosTicketUseCase, 'execute'>;
+}
+
 export interface AppDependencies {
   database?: DatabaseHealthCheck;
+  services?: ApiServices;
   logger?: Logger;
   clock?: () => Date;
 }
 
 /**
- * Express application factory for the UrbanTi cloud API. Fase 1 only exposes
- * liveness/readiness plus shared error/Problem Details contracts; domain
- * endpoints (sync upload, webhooks, auth) are added in later phases using
- * the same error boundary and Zod validation schemas.
+ * Express application factory for the UrbanTi cloud API. Without a database
+ * and services only liveness/readiness probes are exposed; with services the
+ * PIN login and offline sync upload routes are mounted under /api.
  */
 export function createApp(deps: AppDependencies = {}): Express {
   const logger = deps.logger ?? console;
@@ -81,6 +95,23 @@ export function createApp(deps: AppDependencies = {}): Express {
       );
     }
   });
+
+  if (deps.services) {
+    app.use(
+      '/api/auth',
+      createAuthRouter({
+        authenticateWithPin: deps.services.authenticateWithPin,
+        tokenService: deps.services.tokenService,
+      }),
+    );
+    app.use(
+      '/api/sync',
+      createSyncRouter({
+        tokenService: deps.services.tokenService,
+        reconcileSyncedTicket: deps.services.reconcileSyncedTicket,
+      }),
+    );
+  }
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

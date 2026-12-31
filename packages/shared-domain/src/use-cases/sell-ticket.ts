@@ -225,12 +225,16 @@ export class SellTicketUseCase {
     const paymentStatus = input.saleChannel === 'POS_OFFLINE' ? 'PAID' : 'PENDING';
     const saleChannel: SaleChannel = input.saleChannel;
     const year = now.getUTCFullYear();
+    // Each physical terminal (or online channel) owns its own folio sequence so
+    // offline sales on different terminals can never collide when syncing.
+    const folioScope =
+      saleChannel === 'POS_OFFLINE' ? (input.terminalId ?? '') : saleChannel === 'WEB_PWA' ? 'WEB' : 'APP';
     const tickets: Ticket[] = [];
 
     for (const { seatNumber, quote } of quotes) {
       const ticketId = this.deps.ids.next();
-      const sequence = await repos.counters.nextValue(input.tenantId, `ticket_folio:${year}`);
-      const folio = `URB-${year}-${String(sequence).padStart(6, '0')}`;
+      const sequence = await repos.counters.nextValue(input.tenantId, `ticket_folio:${folioScope}:${year}`);
+      const folio = `URB-${folioScope}-${year}-${String(sequence).padStart(6, '0')}`;
       const qrToken = await issueTicketQrToken(
         {
           v: 1,

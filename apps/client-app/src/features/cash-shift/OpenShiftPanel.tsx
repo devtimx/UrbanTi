@@ -20,7 +20,9 @@ interface OpenShiftPanelProps {
 export function OpenShiftPanel({ compact = false, onOpened }: OpenShiftPanelProps) {
   const services = useServices();
   const queryClient = useQueryClient();
-  const { operatorUserId, terminalId } = useSessionStore();
+  const { session, terminalId } = useSessionStore();
+  const tenantId = session?.tenantId ?? DEFAULT_TENANT_ID;
+  const operatorUserId = session?.userId ?? '';
   const [openingInput, setOpeningInput] = useState('500.00');
   const [error, setError] = useState<string | null>(null);
   const openingCents = parseMxnToCents(openingInput);
@@ -29,7 +31,7 @@ export function OpenShiftPanel({ compact = false, onOpened }: OpenShiftPanelProp
     mutationFn: async () => {
       const openingCashCents = parseMxnToCentsStrict(openingInput, 'Fondo de caja');
       return services.openCashShift.execute({
-        tenantId: DEFAULT_TENANT_ID,
+        tenantId,
         terminalId,
         userId: operatorUserId,
         openingCashCents,

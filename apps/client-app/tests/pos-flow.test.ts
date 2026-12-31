@@ -90,7 +90,7 @@ describe('POS offline end-to-end (SQLite + Drizzle + shared domain)', () => {
     expect(sale.replayed).toBe(false);
     expect(sale.tickets).toHaveLength(1);
     const ticket = sale.tickets[0]!;
-    expect(ticket.folio).toBe('URB-2030-000001');
+    expect(ticket.folio).toBe('URB-CAJA-01-2030-000001');
     expect(ticket.seatNumber).toBe(3);
     expect(ticket.paymentStatus).toBe('PAID');
     expect(ticket.saleChannel).toBe('POS_OFFLINE');
@@ -109,7 +109,7 @@ describe('POS offline end-to-end (SQLite + Drizzle + shared domain)', () => {
       sn: 3,
       os: SEED_STOP_IDS.s1,
       ds: SEED_STOP_IDS.s3,
-      folio: 'URB-2030-000001',
+      folio: 'URB-CAJA-01-2030-000001',
     });
 
     // Receipt view model built from live SQLite read models carries QR + legal legends.
@@ -125,7 +125,7 @@ describe('POS offline end-to-end (SQLite + Drizzle + shared domain)', () => {
       stops: tripItem!.stops,
     });
     const lines = buildTicketPrintLines(printData).join('\n');
-    expect(lines).toContain('URB-2030-000001');
+    expect(lines).toContain('URB-CAJA-01-2030-000001');
     expect(lines).toContain('Origen: Cointzio');
     expect(lines).toContain('Destino: Patzcuaro');
     expect(lines).toContain('Asiento: 3');
@@ -177,7 +177,7 @@ describe('POS offline end-to-end (SQLite + Drizzle + shared domain)', () => {
     });
     expect(adjacent.seatNumbers).toEqual([1]);
     expect(adjacent.totalCents).toBe(2200);
-    expect(adjacent.tickets[0]!.folio).toBe('URB-2030-000002');
+    expect(adjacent.tickets[0]!.folio).toBe('URB-CAJA-01-2030-000002');
 
     // Cointzio -> Patzcuaro on seat 2 succeeds, then Morelia -> Cointzio [P0, P1) on seat 2 also succeeds.
     const seat2 = await app.sellTicket.execute({
@@ -249,7 +249,7 @@ describe('POS offline end-to-end (SQLite + Drizzle + shared domain)', () => {
 
     const tickets = await app.uow.read((repos) => repos.tickets.listByTrip(SEED_TENANT_ID, SEED_TRIP_FIXED_TOMORROW_ID));
     expect(tickets).toHaveLength(1);
-    expect(tickets[0]!.folio).toBe('URB-2030-000001');
+    expect(tickets[0]!.folio).toBe('URB-CAJA-01-2030-000001');
 
     await expectDomainCode(
       app.sellTicket.execute({ ...input, seatNumbers: [5] }),
@@ -367,7 +367,7 @@ describe('POS offline end-to-end (SQLite + Drizzle + shared domain)', () => {
     expect(csv).toContain('resumen,outcome,SHORT');
     expect(csv).toContain('resumen,expected_cash_cents,56000');
     expect(csv).toContain('resumen,difference_cents,-100');
-    expect(csv).toContain('URB-2030-000001');
+    expect(csv).toContain('URB-CAJA-01-2030-000001');
 
     await expectDomainCode(
       app.closeCashShift.execute({

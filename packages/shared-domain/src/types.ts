@@ -73,6 +73,24 @@ export interface User extends BaseEntity {
   isActive: boolean;
 }
 
+/** User projection safe to return to UI/session state; never includes pinHash. */
+export type AuthenticatedUser = Pick<User, 'id' | 'tenantId' | 'fullName' | 'role' | 'isActive'>;
+
+/** Offline authorization lease granted after a successful PIN login. */
+export interface AuthLease {
+  tenantId: string;
+  userId: string;
+  role: UserRole;
+  terminalId: string;
+  issuedAt: string;
+  expiresAt: string;
+}
+
+export interface PinLoginResult {
+  lease: AuthLease;
+  user: AuthenticatedUser;
+}
+
 export interface Route extends BaseEntity {
   name: string;
   originName: string;
