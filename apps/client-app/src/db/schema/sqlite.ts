@@ -24,6 +24,8 @@ export const tenants = sqliteTable('tenants', {
   rfc: text('rfc').notNull(),
   logoUrl: text('logo_url'),
   primaryColor: text('primary_color').notNull(),
+  /** Cloud VPS or DDNS endpoint where terminals sync; editable by the owner. */
+  syncEndpointUrl: text('sync_endpoint_url'),
   activePaymentGateways: text('active_payment_gateways', { mode: 'json' }).$type<string[]>().notNull(),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
@@ -71,6 +73,30 @@ export const routes = sqliteTable(
   (table) => [index('routes_tenant_idx').on(table.tenantId)],
 );
 
+export const branches = sqliteTable(
+  'branches',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id')
+      .notNull()
+      .references(() => tenants.id),
+    code: text('code').notNull(),
+    name: text('name').notNull(),
+    routeStopId: text('route_stop_id'),
+    address: text('address'),
+    isMainHub: integer('is_main_hub', { mode: 'boolean' }).notNull().default(false),
+    lastSeenAt: text('last_seen_at'),
+    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    deletedAt: text('deleted_at'),
+  },
+  (table) => [
+    uniqueIndex('branches_tenant_code_uq').on(table.tenantId, table.code),
+    index('branches_tenant_idx').on(table.tenantId),
+  ],
+);
+
 export const routeStops = sqliteTable(
   'route_stops',
   {
@@ -81,6 +107,7 @@ export const routeStops = sqliteTable(
     routeId: text('route_id')
       .notNull()
       .references(() => routes.id),
+    branchId: text('branch_id').references(() => branches.id),
     stopName: text('stop_name').notNull(),
     stopOrder: integer('stop_order').notNull(),
     estimatedMinutesFromOrigin: integer('estimated_minutes_from_origin').notNull(),
@@ -205,6 +232,7 @@ export const tickets = sqliteTable(
     tripId: text('trip_id')
       .notNull()
       .references(() => trips.id),
+    branchId: text('branch_id').references(() => branches.id),
     saleGroupId: text('sale_group_id').notNull(),
     saleIdempotencyKey: text('sale_idempotency_key').notNull(),
     cashShiftId: text('cash_shift_id').references(() => cashShifts.id),
@@ -226,6 +254,7 @@ export const tickets = sqliteTable(
     paymentStatus: text('payment_status').$type<PaymentStatus>().notNull(),
     saleChannel: text('sale_channel').$type<SaleChannel>().notNull(),
     status: text('status').$type<TicketStatus>().notNull(),
+    conflictFlag: integer('conflict_flag', { mode: 'boolean' }).notNull().default(false),
     qrToken: text('qr_token').notNull(),
     boardedAt: text('boarded_at'),
     terminalId: text('terminal_id'),
@@ -249,6 +278,7 @@ export const cashShifts = sqliteTable(
     tenantId: text('tenant_id')
       .notNull()
       .references(() => tenants.id),
+    branchId: text('branch_id').references(() => branches.id),
     terminalId: text('terminal_id').notNull(),
     userId: text('user_id')
       .notNull()
@@ -258,6 +288,7 @@ export const cashShifts = sqliteTable(
     openingCashCents: integer('opening_cash_cents').notNull(),
     expectedCashCents: integer('expected_cash_cents'),
     declaredCashCents: integer('declared_cash_cents'),
+    backupExported: integer('backup_exported', { mode: 'boolean' }).notNull().default(false),
     notes: text('notes'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
@@ -273,6 +304,7 @@ export const tripLiquidations = sqliteTable(
     tenantId: text('tenant_id')
       .notNull()
       .references(() => tenants.id),
+    branchId: text('branch_id').references(() => branches.id),
     tripId: text('trip_id')
       .notNull()
       .references(() => trips.id),
@@ -358,6 +390,7 @@ export const refreshTokens = sqliteTable(
 
 export const sqliteSchema = {
   tenants,
+  branches,
   users,
   routes,
   routeStops,

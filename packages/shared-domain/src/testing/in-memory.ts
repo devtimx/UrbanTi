@@ -1,5 +1,6 @@
 import type {
   AuditLog,
+  Branch,
   CashShift,
   Driver,
   RefreshToken,
@@ -15,6 +16,7 @@ import type {
 } from '../types';
 import type {
   AuditLogRepository,
+  BranchRepository,
   CashShiftClosePatch,
   CashShiftRepository,
   CounterRepository,
@@ -35,6 +37,7 @@ import type {
 
 export interface InMemoryStore {
   tenants: Tenant[];
+  branches: Branch[];
   users: User[];
   routes: Route[];
   stops: RouteStop[];
@@ -53,6 +56,7 @@ export interface InMemoryStore {
 export function createInMemoryStore(): InMemoryStore {
   return {
     tenants: [],
+    branches: [],
     users: [],
     routes: [],
     stops: [],
@@ -77,6 +81,29 @@ export function createInMemoryRepositories(store: InMemoryStore): Repositories {
   const tenants: TenantRepository = {
     async findById(id) {
       return store.tenants.find((row) => row.id === id && notDeleted(row)) ?? null;
+    },
+  };
+
+  const branches: BranchRepository = {
+    async findById(tenantId, id) {
+      return store.branches.find((row) => row.tenantId === tenantId && row.id === id && notDeleted(row)) ?? null;
+    },
+    async findByCode(tenantId, code) {
+      return store.branches.find((row) => row.tenantId === tenantId && row.code === code && notDeleted(row)) ?? null;
+    },
+    async findByRouteStop(tenantId, routeStopId) {
+      return (
+        store.branches.find(
+          (row) => row.tenantId === tenantId && row.routeStopId === routeStopId && row.isActive && notDeleted(row),
+        ) ?? null
+      );
+    },
+    async listByTenant(tenantId) {
+      return store.branches.filter((row) => row.tenantId === tenantId && notDeleted(row));
+    },
+    async markLastSeen(tenantId, id, lastSeenAt) {
+      const branch = store.branches.find((row) => row.tenantId === tenantId && row.id === id && notDeleted(row));
+      if (branch) branch.lastSeenAt = lastSeenAt;
     },
   };
 
@@ -139,6 +166,9 @@ export function createInMemoryRepositories(store: InMemoryStore): Repositories {
     async findById(tenantId, id) {
       return store.tickets.find((row) => row.tenantId === tenantId && row.id === id && notDeleted(row)) ?? null;
     },
+    async findByIdIncludingDeleted(tenantId, id) {
+      return store.tickets.find((row) => row.tenantId === tenantId && row.id === id) ?? null;
+    },
     async listByTrip(tenantId, tripId) {
       return store.tickets.filter((row) => row.tenantId === tenantId && row.tripId === tripId && notDeleted(row));
     },
@@ -153,6 +183,22 @@ export function createInMemoryRepositories(store: InMemoryStore): Repositories {
     async listByTenant(tenantId, limit) {
       const rows = store.tickets.filter((row) => row.tenantId === tenantId && notDeleted(row));
       return limit ? rows.slice(0, limit) : rows;
+    },
+    async listUpdatedSince(tenantId, cursor, limit) {
+      return store.tickets
+        .filter((row) => row.tenantId === tenantId)
+        .filter(
+          (row) =>
+            cursor === null ||
+            row.updatedAt > cursor.updatedAt ||
+            (row.updatedAt === cursor.updatedAt && row.id > cursor.id),
+        )
+        .sort((left, right) => {
+          if (left.updatedAt !== right.updatedAt) return left.updatedAt < right.updatedAt ? -1 : 1;
+          if (left.id === right.id) return 0;
+          return left.id < right.id ? -1 : 1;
+        })
+        .slice(0, limit);
     },
     async insert(ticket) {
       store.tickets.push({ ...ticket });
@@ -187,7 +233,14 @@ export function createInMemoryRepositories(store: InMemoryStore): Repositories {
       shift.expectedCashCents = patch.expectedCashCents;
       shift.declaredCashCents = patch.declaredCashCents;
       shift.notes = patch.notes;
+      if (patch.backupExported !== undefined) shift.backupExported = patch.backupExported;
       shift.updatedAt = patch.updatedAt;
+    },
+    async markBackupExported(tenantId, id, backupExported, updatedAt) {
+      const shift = store.cashShifts.find((row) => row.tenantId === tenantId && row.id === id && notDeleted(row));
+      if (!shift) return;
+      shift.backupExported = backupExported;
+      shift.updatedAt = updatedAt;
     },
   };
 
@@ -248,6 +301,7 @@ export function createInMemoryRepositories(store: InMemoryStore): Repositories {
 
   return {
     tenants,
+    branches,
     users,
     routes,
     vehicles,

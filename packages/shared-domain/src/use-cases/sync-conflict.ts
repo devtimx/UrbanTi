@@ -85,6 +85,8 @@ export class ReconcileSyncedPosTicketUseCase {
         ...input.ticket,
         tenantId: input.tenantId,
         terminalId: input.terminalId,
+        branchId: input.ticket.branchId ?? null,
+        conflictFlag: input.ticket.conflictFlag ?? false,
       };
       const plan = resolvePosSyncConflict({
         incomingTicket,
@@ -126,6 +128,7 @@ export class ReconcileSyncedPosTicketUseCase {
           await repos.tickets.update(input.tenantId, affected.id, {
             seatNumber: newSeatNumber,
             qrToken,
+            conflictFlag: true,
             updatedAt: nowIso,
           });
           await repos.auditLogs.append({
@@ -148,6 +151,7 @@ export class ReconcileSyncedPosTicketUseCase {
         } else {
           await repos.tickets.update(input.tenantId, affected.id, {
             status: 'REQUIRES_REASSIGNMENT',
+            conflictFlag: true,
             updatedAt: nowIso,
           });
           await repos.auditLogs.append({

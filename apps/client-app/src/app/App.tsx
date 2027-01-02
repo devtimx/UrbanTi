@@ -3,6 +3,7 @@ import { createRootRoute, createRoute, createRouter, Navigate, RouterProvider } 
 import { AppShell } from './AppShell';
 import type { CoreServices } from './container';
 import { ServicesProvider } from './services-context';
+import { BackupPage } from '@/features/backup/BackupPage';
 import { CashShiftPage } from '@/features/cash-shift/CashShiftPage';
 import { PosPage } from '@/features/pos/PosPage';
 
@@ -36,7 +37,13 @@ const cashShiftRoute = createRoute({
   component: CashShiftPage,
 });
 
-const routeTree = rootRoute.addChildren([indexRoute, posRoute, cashShiftRoute]);
+const backupRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/backup',
+  component: BackupPage,
+});
+
+const routeTree = rootRoute.addChildren([indexRoute, posRoute, cashShiftRoute, backupRoute]);
 
 const router = createRouter({
   routeTree,

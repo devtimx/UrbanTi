@@ -1,0 +1,40 @@
+# UrbanTi by DevTiMx - PowerSync Service configuration (self-hosted / cloud)
+#
+# Runtime environment variables (only names prefixed with `PS_` are
+# substituted by PowerSync):
+#   PS_SOURCE_URI             PostgreSQL logical replication connection using
+#                             the `powersync_role` created by `db:replication`.
+#   PS_STORAGE_URI            PostgreSQL database dedicated to PowerSync bucket
+#                             storage (separate from the operational database).
+#   PS_JWT_SECRET_B64URL      base64url encoding of the API `JWT_SECRET`
+#                             (HS256 shared secret).
+#
+# The UrbanTi API issues the same HS256 access tokens used by terminals; the
+# signed `tenant_id` claim is consumed by sync-rules via
+# `auth.parameter('tenant_id')`. Never trust client-supplied tenant parameters.
+
+replication:
+  connections:
+    - type: postgresql
+      uri: !env PS_SOURCE_URI
+      sslmode: disable
+
+storage:
+  type: postgresql
+  uri: !env PS_STORAGE_URI
+  sslmode: disable
+
+port: 8080
+
+sync_config:
+  path: /config/sync-rules.yaml
+
+client_auth:
+  audience:
+    - urbanti
+  jwks:
+    keys:
+      - kty: oct
+        alg: HS256
+        k: !env PS_JWT_SECRET_B64URL
+        kid: urbanti-hs256-1

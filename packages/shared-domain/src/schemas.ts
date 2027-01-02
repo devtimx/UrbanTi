@@ -64,6 +64,7 @@ export const syncedPosTicketSchema = z
     id: idSchema,
     tenantId: idSchema,
     tripId: idSchema,
+    branchId: idSchema.nullable().default(null),
     saleGroupId: idSchema,
     saleIdempotencyKey: z.string().trim().min(8).max(128),
     cashShiftId: idSchema.nullable(),
@@ -85,6 +86,7 @@ export const syncedPosTicketSchema = z
     paymentStatus: z.enum(PAYMENT_STATUSES),
     saleChannel: z.literal('POS_OFFLINE'),
     status: z.enum(TICKET_STATUSES),
+    conflictFlag: z.boolean().default(false),
     qrToken: z.string().trim().min(1).max(4096),
     boardedAt: isoDateTimeSchema.nullable(),
     terminalId: terminalIdSchema.nullable(),
@@ -143,6 +145,99 @@ export const syncUploadBatchSchema = z
   .strict();
 export type SyncUploadBatch = z.infer<typeof syncUploadBatchSchema>;
 
+export const ticketSyncCursorSchema = z
+  .object({
+    updatedAt: isoDateTimeSchema,
+    id: idSchema,
+  })
+  .strict();
+export type TicketSyncCursorInput = z.infer<typeof ticketSyncCursorSchema>;
+
+/**
+ * Batch PATCH/DELETE mutations for tickets already owned by the same terminal.
+ * `baseUpdatedAt` is the server `updated_at` the terminal last observed, used
+ * for optimistic concurrency; retries that already reached the target state
+ * are idempotent replays.
+ */
+export const patchSyncedTicketMutationSchema = z
+  .object({
+    ticketId: idSchema,
+    baseUpdatedAt: isoDateTimeSchema,
+    boardedAt: isoDateTimeSchema,
+  })
+  .strict();
+export type PatchSyncedTicketMutation = z.infer<typeof patchSyncedTicketMutationSchema>;
+
+export const patchSyncedTicketBatchSchema = z
+  .object({
+    mutations: z.array(patchSyncedTicketMutationSchema).min(1).max(25),
+  })
+  .strict();
+export type PatchSyncedTicketBatch = z.infer<typeof patchSyncedTicketBatchSchema>;
+
+export const deleteSyncedTicketMutationSchema = z
+  .object({
+    ticketId: idSchema,
+    baseUpdatedAt: isoDateTimeSchema,
+  })
+  .strict();
+export type DeleteSyncedTicketMutation = z.infer<typeof deleteSyncedTicketMutationSchema>;
+
+export const deleteSyncedTicketBatchSchema = z
+  .object({
+    mutations: z.array(deleteSyncedTicketMutationSchema).min(1).max(25),
+  })
+  .strict();
+export type DeleteSyncedTicketBatch = z.infer<typeof deleteSyncedTicketBatchSchema>;
+
+export const patchSyncedTicketInputSchema = z
+  .object({
+    tenantId: idSchema,
+    actorUserId: idSchema,
+    terminalId: terminalIdSchema,
+    mutation: patchSyncedTicketMutationSchema,
+  })
+  .strict();
+export type PatchSyncedTicketInput = z.infer<typeof patchSyncedTicketInputSchema>;
+
+export const deleteSyncedTicketInputSchema = z
+  .object({
+    tenantId: idSchema,
+    actorUserId: idSchema,
+    terminalId: terminalIdSchema,
+    mutation: deleteSyncedTicketMutationSchema,
+  })
+  .strict();
+export type DeleteSyncedTicketInput = z.infer<typeof deleteSyncedTicketInputSchema>;
+
+export const syncChangesQuerySchema = z
+  .object({
+    since: isoDateTimeSchema.optional(),
+    sinceId: idSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(100),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if ((value.since === undefined) !== (value.sinceId === undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [value.since === undefined ? 'since' : 'sinceId'],
+        message: 'since and sinceId must be provided together',
+      });
+    }
+  });
+export type SyncChangesQuery = z.infer<typeof syncChangesQuerySchema>;
+
+export const listTicketChangesInputSchema = z
+  .object({
+    tenantId: idSchema,
+    actorUserId: idSchema,
+    since: ticketSyncCursorSchema.nullable(),
+    limit: z.number().int().min(1).max(200),
+  })
+  .strict();
+export type ListTicketChangesInput = z.infer<typeof listTicketChangesInputSchema>;
+
 export const sellTicketInputSchema = z
   .object({
     tenantId: idSchema,
@@ -197,6 +292,8 @@ export const openCashShiftInputSchema = z.object({
   tenantId: idSchema,
   terminalId: terminalIdSchema,
   userId: idSchema,
+  /** Optional explicit branch; otherwise resolved from the branch code matching terminalId. */
+  branchId: idSchema.optional(),
   openingCashCents: z.number().int().min(0).max(100_000_000),
 });
 export type OpenCashShiftInput = z.infer<typeof openCashShiftInputSchema>;
@@ -207,8 +304,18 @@ export const closeCashShiftInputSchema = z.object({
   userId: idSchema,
   declaredCashCents: z.number().int().min(0).max(100_000_000),
   notes: z.string().trim().max(500).nullable().optional(),
+  /** Marks the Z-close backup as exported in the same close operation. */
+  backupExported: z.boolean().optional(),
 });
 export type CloseCashShiftInput = z.infer<typeof closeCashShiftInputSchema>;
+
+export const markCashShiftBackupInputSchema = z.object({
+  tenantId: idSchema,
+  shiftId: idSchema,
+  userId: idSchema,
+  backupExported: z.boolean(),
+});
+export type MarkCashShiftBackupInput = z.infer<typeof markCashShiftBackupInputSchema>;
 
 export const getCashShiftReportInputSchema = z.object({
   tenantId: idSchema,

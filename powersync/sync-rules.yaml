@@ -50,6 +50,7 @@ streams:
     priority: 1
     queries:
       - SELECT * FROM users WHERE tenant_id = auth.parameter('tenant_id')
+      - SELECT * FROM branches WHERE tenant_id = auth.parameter('tenant_id')
       - SELECT * FROM routes WHERE tenant_id = auth.parameter('tenant_id')
       - SELECT * FROM route_stops WHERE tenant_id = auth.parameter('tenant_id')
       - SELECT * FROM route_fares WHERE tenant_id = auth.parameter('tenant_id')

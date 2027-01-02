@@ -132,6 +132,7 @@ export class SellTicketUseCase {
 
     let cashShiftId: string | null = null;
     let actorUserId: string | null = null;
+    let branchId: string | null = null;
     if (input.saleChannel === 'POS_OFFLINE') {
       const operator = assertActiveUserWithRole(
         await repos.users.findById(input.tenantId, input.operatorUserId ?? ''),
@@ -143,6 +144,10 @@ export class SellTicketUseCase {
         throw new DomainError('SHIFT_NOT_OPEN', 'Open a cash shift before selling tickets at this terminal');
       }
       cashShiftId = openShift.id;
+      // The issuing branch is the branch booth bound to the origin stop; null
+      // when the stop has no booth or the deployment has no branch catalog yet.
+      const originBranch = await repos.branches.findByRouteStop(input.tenantId, input.originStopId);
+      branchId = openShift.branchId ?? originBranch?.id ?? null;
     }
 
     const orderedStops = orderStopsByStopOrder(await repos.routes.findStopsByRoute(input.tenantId, route.id));
@@ -254,6 +259,7 @@ export class SellTicketUseCase {
         id: ticketId,
         tenantId: input.tenantId,
         tripId: trip.id,
+        branchId,
         saleGroupId,
         saleIdempotencyKey: input.idempotencyKey,
         cashShiftId,
@@ -271,6 +277,7 @@ export class SellTicketUseCase {
         paymentStatus,
         saleChannel,
         status: 'ACTIVE',
+        conflictFlag: false,
         qrToken,
         boardedAt: null,
         terminalId: input.terminalId ?? null,

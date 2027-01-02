@@ -11,10 +11,12 @@ import type { Clock, DomainEvent, EventBus, IdGenerator, Repositories, UnitOfWor
 import {
   closeCashShiftInputSchema,
   getCashShiftReportInputSchema,
+  markCashShiftBackupInputSchema,
   openCashShiftInputSchema,
   parseWithSchema,
   type CloseCashShiftInput,
   type GetCashShiftReportInput,
+  type MarkCashShiftBackupInput,
   type OpenCashShiftInput,
 } from '../schemas';
 import type { CashShift, Ticket } from '../types';
@@ -54,9 +56,22 @@ export class OpenCashShiftUseCase {
         });
       }
 
+      let branchId: string | null = null;
+      if (input.branchId) {
+        const branch = await repos.branches.findById(input.tenantId, input.branchId);
+        if (!branch || !branch.isActive) {
+          throw new DomainError('NOT_FOUND', 'Branch for this cash shift was not found');
+        }
+        branchId = branch.id;
+      } else {
+        const branchByCode = await repos.branches.findByCode(input.tenantId, input.terminalId);
+        branchId = branchByCode?.id ?? null;
+      }
+
       const shift: CashShift = {
         id: this.deps.ids.next(),
         tenantId: input.tenantId,
+        branchId,
         terminalId: input.terminalId,
         userId: actor.id,
         openedAt: nowIso,
@@ -64,6 +79,7 @@ export class OpenCashShiftUseCase {
         openingCashCents: input.openingCashCents,
         expectedCashCents: null,
         declaredCashCents: null,
+        backupExported: false,
         notes: null,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -77,7 +93,11 @@ export class OpenCashShiftUseCase {
         action: 'cash_shift.opened',
         entityType: 'cash_shift',
         entityId: shift.id,
-        metadataJson: JSON.stringify({ terminalId: input.terminalId, openingCashCents: input.openingCashCents }),
+        metadataJson: JSON.stringify({
+          terminalId: input.terminalId,
+          branchId,
+          openingCashCents: input.openingCashCents,
+        }),
         createdAt: nowIso,
       });
       event = {
@@ -122,11 +142,13 @@ export class CloseCashShiftUseCase {
         declaredCashCents: input.declaredCashCents,
       });
 
+      const backupExported = input.backupExported ?? shift.backupExported;
       await repos.cashShifts.close(input.tenantId, shift.id, {
         closedAt: nowIso,
         expectedCashCents: reconciliation.expectedCashCents,
         declaredCashCents: reconciliation.declaredCashCents,
         notes: input.notes ?? null,
+        backupExported,
         updatedAt: nowIso,
       });
 
@@ -136,6 +158,7 @@ export class CloseCashShiftUseCase {
         expectedCashCents: reconciliation.expectedCashCents,
         declaredCashCents: reconciliation.declaredCashCents,
         notes: input.notes ?? null,
+        backupExported,
         updatedAt: nowIso,
       };
 
@@ -173,6 +196,41 @@ export class CloseCashShiftUseCase {
 
     await publishAfterCommit(this.deps.events, event ? [event] : []);
     return report;
+  }
+}
+
+/**
+ * Records whether the deterministic local backup associated with a cash shift
+ * (normally the Z close) was exported to USB/local storage. Audit-only state;
+ * never affects monetary reconciliation.
+ */
+export class MarkCashShiftBackupUseCase {
+  constructor(private readonly deps: Pick<CashShiftDeps, 'uow' | 'clock' | 'ids'>) {}
+
+  async execute(rawInput: MarkCashShiftBackupInput): Promise<CashShift> {
+    const input = parseWithSchema(markCashShiftBackupInputSchema, rawInput);
+    return this.deps.uow.transaction(async (repos) => {
+      const nowIso = this.deps.clock.now().toISOString();
+      const actor = assertActiveUserWithRole(
+        await repos.users.findById(input.tenantId, input.userId),
+        ['OWNER', 'DISPATCHER'],
+      );
+      const shift = await repos.cashShifts.findById(input.tenantId, input.shiftId);
+      if (!shift) throw new DomainError('NOT_FOUND', 'Cash shift was not found');
+
+      await repos.cashShifts.markBackupExported(input.tenantId, shift.id, input.backupExported, nowIso);
+      await repos.auditLogs.append({
+        id: this.deps.ids.next(),
+        tenantId: input.tenantId,
+        actorUserId: actor.id,
+        action: 'cash_shift.backup_exported',
+        entityType: 'cash_shift',
+        entityId: shift.id,
+        metadataJson: JSON.stringify({ backupExported: input.backupExported, terminalId: shift.terminalId }),
+        createdAt: nowIso,
+      });
+      return { ...shift, backupExported: input.backupExported, updatedAt: nowIso };
+    });
   }
 }
 

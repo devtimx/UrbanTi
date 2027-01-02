@@ -1,5 +1,6 @@
 import type {
   AuditLog,
+  Branch,
   CashShift,
   RefreshToken,
   RefreshTokenRevokeReason,
@@ -121,6 +122,14 @@ export interface UserRepository {
   listByTenant(tenantId: string): Promise<User[]>;
 }
 
+export interface BranchRepository {
+  findById(tenantId: string, id: string): Promise<Branch | null>;
+  findByCode(tenantId: string, code: string): Promise<Branch | null>;
+  findByRouteStop(tenantId: string, routeStopId: string): Promise<Branch | null>;
+  listByTenant(tenantId: string): Promise<Branch[]>;
+  markLastSeen(tenantId: string, id: string, lastSeenAt: string): Promise<void>;
+}
+
 export interface RouteRepository {
   findById(tenantId: string, id: string): Promise<Route | null>;
   listByTenant(tenantId: string): Promise<Route[]>;
@@ -149,16 +158,34 @@ export interface TripRepository {
 export type TicketPatch = Partial<
   Pick<
     Ticket,
-    'boardedAt' | 'status' | 'paymentStatus' | 'seatNumber' | 'cashShiftId' | 'qrToken' | 'updatedAt'
+    | 'boardedAt'
+    | 'status'
+    | 'paymentStatus'
+    | 'seatNumber'
+    | 'cashShiftId'
+    | 'branchId'
+    | 'conflictFlag'
+    | 'qrToken'
+    | 'updatedAt'
+    | 'deletedAt'
   >
 >;
 
+export interface TicketSyncCursor {
+  updatedAt: string;
+  id: string;
+}
+
 export interface TicketRepository {
   findById(tenantId: string, id: string): Promise<Ticket | null>;
+  /** Includes soft-deleted tickets so sync mutations can replay idempotently. */
+  findByIdIncludingDeleted(tenantId: string, id: string): Promise<Ticket | null>;
   listByTrip(tenantId: string, tripId: string): Promise<Ticket[]>;
   findBySaleIdempotencyKey(tenantId: string, key: string): Promise<Ticket[]>;
   findByShiftId(tenantId: string, shiftId: string): Promise<Ticket[]>;
   listByTenant(tenantId: string, limit?: number): Promise<Ticket[]>;
+  /** Keyset pagination over (updated_at, id), including tombstones (`deleted_at`). */
+  listUpdatedSince(tenantId: string, cursor: TicketSyncCursor | null, limit: number): Promise<Ticket[]>;
   insert(ticket: Ticket): Promise<void>;
   update(tenantId: string, id: string, patch: TicketPatch): Promise<void>;
 }
@@ -168,6 +195,7 @@ export interface CashShiftClosePatch {
   expectedCashCents: number;
   declaredCashCents: number;
   notes: string | null;
+  backupExported?: boolean;
   updatedAt: string;
 }
 
@@ -177,6 +205,7 @@ export interface CashShiftRepository {
   listByTenant(tenantId: string): Promise<CashShift[]>;
   insert(shift: CashShift): Promise<void>;
   close(tenantId: string, id: string, patch: CashShiftClosePatch): Promise<void>;
+  markBackupExported(tenantId: string, id: string, backupExported: boolean, updatedAt: string): Promise<void>;
 }
 
 export interface TripLiquidationRepository {
@@ -220,6 +249,7 @@ export interface RefreshTokenRepository {
 
 export interface Repositories {
   tenants: TenantRepository;
+  branches: BranchRepository;
   users: UserRepository;
   routes: RouteRepository;
   vehicles: VehicleRepository;

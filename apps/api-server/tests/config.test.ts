@@ -17,6 +17,8 @@ describe('loadConfig', () => {
       jwtAudience: 'urbanti',
       accessTokenTtlSeconds: 3600,
       refreshTokenTtlSeconds: 2_592_000,
+      dbLockTimeoutMs: 2_000,
+      dbStatementTimeoutMs: 10_000,
     });
   });
 
@@ -32,6 +34,8 @@ describe('loadConfig', () => {
       JWT_AUDIENCE: 'urbanti-desktop',
       ACCESS_TOKEN_TTL_SECONDS: '900',
       REFRESH_TOKEN_TTL_SECONDS: '86400',
+      DB_LOCK_TIMEOUT_MS: '1500',
+      DB_STATEMENT_TIMEOUT_MS: '8000',
     });
     expect(config).toEqual({
       nodeEnv: 'production',
@@ -44,6 +48,8 @@ describe('loadConfig', () => {
       jwtAudience: 'urbanti-desktop',
       accessTokenTtlSeconds: 900,
       refreshTokenTtlSeconds: 86400,
+      dbLockTimeoutMs: 1500,
+      dbStatementTimeoutMs: 8000,
     });
   });
 
@@ -55,6 +61,8 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ REFRESH_TOKEN_TTL_SECONDS: '60' })).toThrow(/REFRESH_TOKEN_TTL_SECONDS/);
     expect(() => loadConfig({ REFRESH_TOKEN_TTL_SECONDS: '99999999' })).toThrow(/REFRESH_TOKEN_TTL_SECONDS/);
     expect(() => loadConfig({ REFRESH_TOKEN_TTL_SECONDS: 'abc' })).toThrow(/REFRESH_TOKEN_TTL_SECONDS/);
+    expect(() => loadConfig({ DB_LOCK_TIMEOUT_MS: '10' })).toThrow(/DB_LOCK_TIMEOUT_MS/);
+    expect(() => loadConfig({ DB_STATEMENT_TIMEOUT_MS: '100' })).toThrow(/DB_STATEMENT_TIMEOUT_MS/);
   });
 
   it('requires DATABASE_URL in production', () => {

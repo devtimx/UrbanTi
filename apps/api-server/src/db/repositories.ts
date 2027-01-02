@@ -1,7 +1,8 @@
-import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type {
   AuditLogRepository,
+  BranchRepository,
   CashShiftClosePatch,
   CashShiftRepository,
   CounterRepository,
@@ -21,6 +22,7 @@ import type {
 import type { PostgresExecutor } from './client';
 import {
   auditLogs,
+  branches,
   cashShifts,
   counters,
   refreshTokens,
@@ -37,7 +39,7 @@ import {
 
 const notDeleted = (table: { deletedAt: PgColumn }) => isNull(table.deletedAt);
 
-function definedOnly<T extends Record<string, unknown>>(patch: T): Partial<T> {
+function definedOnly<T extends object>(patch: T): Partial<T> {
   const result: Partial<T> = {};
   for (const [key, value] of Object.entries(patch)) {
     if (value !== undefined) result[key as keyof T] = value as T[keyof T];
@@ -69,6 +71,53 @@ export function createPostgresRepositories(
     async findById(id) {
       const rows = await db.select().from(tenants).where(and(eq(tenants.id, id), notDeleted(tenants))).limit(1);
       return rows[0] ?? null;
+    },
+  };
+
+  const branchRepo: BranchRepository = {
+    async findById(tenantId, id) {
+      const rows = await db
+        .select()
+        .from(branches)
+        .where(and(eq(branches.tenantId, tenantId), eq(branches.id, id), notDeleted(branches)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+    async findByCode(tenantId, code) {
+      const rows = await db
+        .select()
+        .from(branches)
+        .where(and(eq(branches.tenantId, tenantId), eq(branches.code, code), notDeleted(branches)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+    async findByRouteStop(tenantId, routeStopId) {
+      const rows = await db
+        .select()
+        .from(branches)
+        .where(
+          and(
+            eq(branches.tenantId, tenantId),
+            eq(branches.routeStopId, routeStopId),
+            eq(branches.isActive, true),
+            notDeleted(branches),
+          ),
+        )
+        .limit(1);
+      return rows[0] ?? null;
+    },
+    async listByTenant(tenantId) {
+      return db
+        .select()
+        .from(branches)
+        .where(and(eq(branches.tenantId, tenantId), notDeleted(branches)))
+        .orderBy(asc(branches.code));
+    },
+    async markLastSeen(tenantId, id, lastSeenAt) {
+      await db
+        .update(branches)
+        .set({ lastSeenAt })
+        .where(and(eq(branches.tenantId, tenantId), eq(branches.id, id), notDeleted(branches)));
     },
   };
 
@@ -186,6 +235,14 @@ export function createPostgresRepositories(
         .limit(1);
       return rows[0] ?? null;
     },
+    async findByIdIncludingDeleted(tenantId, id) {
+      const rows = await db
+        .select()
+        .from(tickets)
+        .where(and(eq(tickets.tenantId, tenantId), eq(tickets.id, id)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
     async listByTrip(tenantId, tripId) {
       return db
         .select()
@@ -214,6 +271,24 @@ export function createPostgresRepositories(
         .where(and(eq(tickets.tenantId, tenantId), notDeleted(tickets)))
         .orderBy(desc(tickets.createdAt), desc(tickets.id));
       return limit === undefined ? query : query.limit(limit);
+    },
+    async listUpdatedSince(tenantId, cursor, limit) {
+      const where =
+        cursor === null
+          ? eq(tickets.tenantId, tenantId)
+          : and(
+              eq(tickets.tenantId, tenantId),
+              or(
+                gt(tickets.updatedAt, cursor.updatedAt),
+                and(eq(tickets.updatedAt, cursor.updatedAt), gt(tickets.id, cursor.id)),
+              ),
+            );
+      return db
+        .select()
+        .from(tickets)
+        .where(where)
+        .orderBy(asc(tickets.updatedAt), asc(tickets.id))
+        .limit(limit);
     },
     async insert(ticket) {
       await db.insert(tickets).values(ticket);
@@ -265,7 +340,13 @@ export function createPostgresRepositories(
     async close(tenantId, id, patch: CashShiftClosePatch) {
       await db
         .update(cashShifts)
-        .set(patch)
+        .set(definedOnly(patch))
+        .where(and(eq(cashShifts.tenantId, tenantId), eq(cashShifts.id, id), notDeleted(cashShifts)));
+    },
+    async markBackupExported(tenantId, id, backupExported, updatedAt) {
+      await db
+        .update(cashShifts)
+        .set({ backupExported, updatedAt })
         .where(and(eq(cashShifts.tenantId, tenantId), eq(cashShifts.id, id), notDeleted(cashShifts)));
     },
   };
@@ -362,6 +443,7 @@ export function createPostgresRepositories(
 
   return {
     tenants: tenantRepo,
+    branches: branchRepo,
     users: userRepo,
     routes: routeRepo,
     vehicles: vehicleRepo,

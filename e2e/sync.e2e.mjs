@@ -17,11 +17,25 @@ const TENANT_ID = '01900000-0000-7000-8000-000000000001';
 const DISPATCHER_ID = '01900000-0000-7000-8000-000000000102';
 const DRIVER_USER_ID = '01900000-0000-7000-8000-000000000104';
 const TRIP_ID = '01900000-0000-7000-8000-000000000501';
+const TRIP_TOMORROW_ID = '01900000-0000-7000-8000-000000000504';
 const STOP_S0 = '01900000-0000-7000-8000-000000000401';
+const STOP_S2 = '01900000-0000-7000-8000-000000000403';
 const STOP_S3 = '01900000-0000-7000-8000-000000000404';
 const ONLINE_TICKET_ID = '01900000-0000-7000-8000-000000000701';
+const BRANCH_IDS = [
+  '01900000-0000-7000-8000-000000000801',
+  '01900000-0000-7000-8000-000000000802',
+  '01900000-0000-7000-8000-000000000803',
+  '01900000-0000-7000-8000-000000000804',
+  '01900000-0000-7000-8000-000000000805',
+];
 const DISPATCHER_PIN = '135790';
 const DRIVER_PIN = '112233';
+
+function decodeJwtPayload(token) {
+  const segment = token.split('.')[1];
+  return JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -432,6 +446,618 @@ async function main() {
     assert.equal(activeRefreshRows[0].revoked_at, null);
 
     console.log('[e2e] PostgreSQL verificado: tickets, QR reemitido, refresh_tokens y audit_logs');
+
+    // =========================================================================
+    // Fase 2 / SPEC v1.1.0: claims PowerSync, migracion 0002, mutaciones sync,
+    // refresh concurrente y escenario multi-sucursal.
+    // Todas las aserciones previas (3 boletos y 5 refresh_tokens) ya se
+    // ejecutaron intactas antes de esta seccion.
+    // =========================================================================
+
+    // --- Claims JWT para PowerSync y preparacion de replicacion logica ---
+    const accessClaims = decodeJwtPayload(caja01Token);
+    assert.equal(accessClaims.sub, DISPATCHER_ID);
+    assert.equal(accessClaims.tid, TENANT_ID);
+    assert.equal(accessClaims.tenant_id, TENANT_ID, 'PowerSync consume el claim tenant_id');
+    assert.equal(accessClaims.role, 'DISPATCHER');
+    assert.equal(accessClaims.terminalId, 'CAJA-01');
+    assert.equal(accessClaims.iss, 'urbanti-api');
+    assert.equal(accessClaims.aud, 'urbanti');
+    assert.equal(typeof accessClaims.jti, 'string');
+    assert.ok(Number.isInteger(accessClaims.exp) && accessClaims.exp > accessClaims.iat);
+
+    const walLevel = await pool.query('SHOW wal_level');
+    assert.equal(walLevel.rows[0].wal_level, 'logical');
+
+    const publicationTables = await pool.query(
+      `SELECT tablename
+         FROM pg_publication_tables
+        WHERE pubname = 'powersync' AND schemaname = 'public'
+        ORDER BY tablename`,
+    );
+    assert.equal(publicationTables.rows.length, 13, 'la publicacion powersync debe cubrir 13 tablas');
+    assert.deepEqual(
+      publicationTables.rows.map((row) => row.tablename),
+      [
+        'audit_logs',
+        'branches',
+        'cash_shifts',
+        'drivers',
+        'route_fares',
+        'route_stops',
+        'routes',
+        'tenants',
+        'tickets',
+        'trip_liquidations',
+        'trips',
+        'users',
+        'vehicles',
+      ],
+    );
+
+    const replicationRole = await pool.query(
+      `SELECT rolcanlogin, rolreplication FROM pg_roles WHERE rolname = 'powersync_role'`,
+    );
+    assert.equal(replicationRole.rows.length, 1, 'debe existir el rol powersync_role');
+    assert.equal(replicationRole.rows[0].rolcanlogin, true);
+    assert.equal(replicationRole.rows[0].rolreplication, true);
+
+    const schemaColumns = await pool.query(
+      `SELECT table_name, column_name
+         FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name IN ('branches','route_stops','tickets','cash_shifts','trip_liquidations','tenants')`,
+    );
+    const columnSet = new Set(schemaColumns.rows.map((row) => `${row.table_name}.${row.column_name}`));
+    for (const expectedColumn of [
+      'branches.last_seen_at',
+      'route_stops.branch_id',
+      'tickets.branch_id',
+      'tickets.conflict_flag',
+      'cash_shifts.branch_id',
+      'cash_shifts.backup_exported',
+      'trip_liquidations.branch_id',
+      'tenants.sync_endpoint_url',
+    ]) {
+      assert.ok(columnSet.has(expectedColumn), `debe existir la columna ${expectedColumn} (SPEC v1.1.0)`);
+    }
+
+    const seededBranches = await pool.query(
+      `SELECT id, code, is_main_hub, route_stop_id
+         FROM branches
+        WHERE tenant_id = $1 AND deleted_at IS NULL
+        ORDER BY code`,
+      [TENANT_ID],
+    );
+    assert.deepEqual(
+      seededBranches.rows.map((row) => row.code),
+      ['SUC-01', 'SUC-02', 'SUC-03', 'SUC-04', 'SUC-05'],
+      'deben existir las 5 sucursales sembradas',
+    );
+    assert.equal(seededBranches.rows[0].is_main_hub, true, 'SUC-01 es la matriz');
+    assert.equal(seededBranches.rows[0].route_stop_id, STOP_S0);
+    console.log('[e2e] claims JWT, wal_level logical, publicacion powersync (13 tablas) y esquema v1.1.0 verificados');
+
+    // --- Refresh concurrente: una rotacion gana, la otra dispara reuso y revoca la familia ---
+    const concurrentLogin = await login(DISPATCHER_ID, DISPATCHER_PIN, 'CAJA-05');
+    assert.equal(concurrentLogin.status, 200, JSON.stringify(concurrentLogin.body));
+    const concurrentRefreshToken = concurrentLogin.body.refreshToken;
+    const [concurrentA, concurrentB] = await Promise.all([
+      requestJson('POST', `${API_URL}/api/auth/refresh`, { refreshToken: concurrentRefreshToken }),
+      requestJson('POST', `${API_URL}/api/auth/refresh`, { refreshToken: concurrentRefreshToken }),
+    ]);
+    const concurrentWins = [concurrentA, concurrentB].filter((item) => item.status === 200);
+    const concurrentLosses = [concurrentA, concurrentB].filter((item) => item.status !== 200);
+    assert.equal(concurrentWins.length, 1, 'solo una rotacion concurrente debe ganar');
+    assert.equal(concurrentLosses.length, 1, 'la otra rotacion concurrente debe fallar');
+    assert.equal(concurrentLosses[0].status, 401);
+    assert.equal(concurrentLosses[0].body.code, 'REFRESH_TOKEN_REUSED');
+    const concurrentSuccessor = concurrentWins[0].body.refreshToken;
+    assert.match(concurrentSuccessor, /^[A-Za-z0-9_-]{43}$/);
+    assert.notEqual(concurrentSuccessor, concurrentRefreshToken);
+
+    const successorAfterConcurrentReuse = await requestJson('POST', `${API_URL}/api/auth/refresh`, {
+      refreshToken: concurrentSuccessor,
+    });
+    assert.equal(successorAfterConcurrentReuse.status, 401);
+    assert.equal(successorAfterConcurrentReuse.body.code, 'REFRESH_TOKEN_INVALID');
+
+    const concurrentRefreshRows = await pool.query(
+      `SELECT id, family_id, token_hash, revoked_reason, revoked_at
+         FROM refresh_tokens
+        WHERE tenant_id = $1 AND token_hash = ANY($2::text[])
+        ORDER BY id`,
+      [TENANT_ID, [sha256(concurrentRefreshToken), sha256(concurrentSuccessor)]],
+    );
+    assert.equal(concurrentRefreshRows.rows.length, 2);
+    const concurrentOriginalRow = concurrentRefreshRows.rows.find(
+      (row) => row.token_hash === sha256(concurrentRefreshToken),
+    );
+    const concurrentSuccessorRow = concurrentRefreshRows.rows.find(
+      (row) => row.token_hash === sha256(concurrentSuccessor),
+    );
+    assert.ok(concurrentOriginalRow && concurrentSuccessorRow);
+    assert.equal(concurrentOriginalRow.family_id, concurrentSuccessorRow.family_id);
+    assert.equal(concurrentOriginalRow.revoked_reason, 'ROTATED');
+    assert.equal(concurrentSuccessorRow.revoked_reason, 'REUSE_DETECTED');
+    assert.ok(concurrentOriginalRow.revoked_at);
+    assert.ok(concurrentSuccessorRow.revoked_at);
+    console.log('[e2e] refresh concurrente: 1 rotacion, 1 REUSE_DETECTED y familia revocada');
+
+    // --- Mutaciones sync: PUT alias, PATCH boarded, DELETE tombstone y conflictos ---
+    const mutationCreatedAt = new Date().toISOString();
+    const boardableTicket = makePosTicket({
+      id: '01900000-0000-7000-8000-000000002001',
+      saleGroupId: '01900000-0000-7000-8000-000000003001',
+      saleIdempotencyKey: 'e2e-caja01-sale-mutboard',
+      folio: 'CAJA-01-FAC-MUTB',
+      seatNumber: 4,
+      terminalId: 'CAJA-01',
+      createdAt: mutationCreatedAt,
+    });
+
+    const putUpload = await requestJson(
+      'PUT',
+      `${API_URL}/api/sync/tickets`,
+      { tickets: [boardableTicket] },
+      caja01Token,
+    );
+    assert.equal(putUpload.status, 200, JSON.stringify(putUpload.body));
+    assert.deepEqual(putUpload.body.summary, { received: 1, applied: 1, replayed: 0 });
+    assert.equal(putUpload.body.results[0].status, 'ACTIVE');
+    assert.equal(putUpload.body.results[0].seatNumber, 4);
+    const boardableUpdatedAt = putUpload.body.results[0].updatedAt;
+    assert.equal(boardableUpdatedAt, mutationCreatedAt);
+
+    const putReplay = await requestJson(
+      'PUT',
+      `${API_URL}/api/sync/tickets`,
+      { tickets: [boardableTicket] },
+      caja01Token,
+    );
+    assert.equal(putReplay.status, 200);
+    assert.deepEqual(putReplay.body.summary, { received: 1, applied: 0, replayed: 1 });
+
+    const boardedAt = new Date(Date.parse(boardableUpdatedAt) + 1000).toISOString();
+
+    const patchWrongTerminal = await requestJson(
+      'PATCH',
+      `${API_URL}/api/sync/tickets`,
+      { mutations: [{ ticketId: boardableTicket.id, baseUpdatedAt: boardableUpdatedAt, boardedAt }] },
+      caja02Token,
+    );
+    assert.equal(patchWrongTerminal.status, 403);
+    assert.equal(patchWrongTerminal.body.code, 'SYNC_TERMINAL_MISMATCH');
+
+    const patchStale = await requestJson(
+      'PATCH',
+      `${API_URL}/api/sync/tickets`,
+      {
+        mutations: [
+          {
+            ticketId: boardableTicket.id,
+            baseUpdatedAt: '2020-01-01T00:00:00.000Z',
+            boardedAt,
+          },
+        ],
+      },
+      caja01Token,
+    );
+    assert.equal(patchStale.status, 409);
+    assert.equal(patchStale.body.code, 'SYNC_VERSION_CONFLICT');
+
+    const patchOk = await requestJson(
+      'PATCH',
+      `${API_URL}/api/sync/tickets`,
+      { mutations: [{ ticketId: boardableTicket.id, baseUpdatedAt: boardableUpdatedAt, boardedAt }] },
+      caja01Token,
+    );
+    assert.equal(patchOk.status, 200, JSON.stringify(patchOk.body));
+    assert.equal(patchOk.body.summary.received, 1);
+    assert.equal(patchOk.body.summary.applied, 1);
+    assert.equal(patchOk.body.summary.replayed, 0);
+    const patchResult = patchOk.body.results[0];
+    assert.equal(patchResult.status, 'BOARDED');
+    assert.equal(patchResult.boardedAt, boardedAt);
+    assert.equal(patchResult.deletedAt, null);
+    assert.ok(
+      Date.parse(patchResult.updatedAt) > Date.parse(boardableUpdatedAt),
+      'updatedAt debe avanzar para control optimista',
+    );
+
+    const patchReplay = await requestJson(
+      'PATCH',
+      `${API_URL}/api/sync/tickets`,
+      { mutations: [{ ticketId: boardableTicket.id, baseUpdatedAt: boardableUpdatedAt, boardedAt }] },
+      caja01Token,
+    );
+    assert.equal(patchReplay.status, 200);
+    assert.equal(patchReplay.body.summary.replayed, 1);
+    assert.equal(patchReplay.body.summary.applied, 0);
+    assert.equal(patchReplay.body.results[0].updatedAt, patchResult.updatedAt);
+
+    const patchAlreadyBoarded = await requestJson(
+      'PATCH',
+      `${API_URL}/api/sync/tickets`,
+      {
+        mutations: [
+          {
+            ticketId: boardableTicket.id,
+            baseUpdatedAt: patchResult.updatedAt,
+            boardedAt: new Date(Date.parse(boardedAt) + 1000).toISOString(),
+          },
+        ],
+      },
+      caja01Token,
+    );
+    assert.equal(patchAlreadyBoarded.status, 409);
+    assert.equal(patchAlreadyBoarded.body.code, 'TICKET_ALREADY_BOARDED');
+
+    const deleteBoarded = await requestJson(
+      'DELETE',
+      `${API_URL}/api/sync/tickets`,
+      { mutations: [{ ticketId: boardableTicket.id, baseUpdatedAt: patchResult.updatedAt }] },
+      caja01Token,
+    );
+    assert.equal(deleteBoarded.status, 409);
+    assert.equal(deleteBoarded.body.code, 'TICKET_ALREADY_BOARDED');
+
+    const cancellableTicket = makePosTicket({
+      id: '01900000-0000-7000-8000-000000002002',
+      saleGroupId: '01900000-0000-7000-8000-000000003002',
+      saleIdempotencyKey: 'e2e-caja01-sale-mutcancel',
+      folio: 'CAJA-01-FAC-MUTC',
+      seatNumber: 5,
+      terminalId: 'CAJA-01',
+      createdAt: new Date().toISOString(),
+    });
+    const uploadCancellable = await requestJson(
+      'PUT',
+      `${API_URL}/api/sync/tickets`,
+      { tickets: [cancellableTicket] },
+      caja01Token,
+    );
+    assert.equal(uploadCancellable.status, 200, JSON.stringify(uploadCancellable.body));
+    assert.deepEqual(uploadCancellable.body.summary, { received: 1, applied: 1, replayed: 0 });
+    const cancellableUpdatedAt = uploadCancellable.body.results[0].updatedAt;
+
+    const deleteWrongTerminal = await requestJson(
+      'DELETE',
+      `${API_URL}/api/sync/tickets`,
+      { mutations: [{ ticketId: cancellableTicket.id, baseUpdatedAt: cancellableUpdatedAt }] },
+      caja02Token,
+    );
+    assert.equal(deleteWrongTerminal.status, 403);
+    assert.equal(deleteWrongTerminal.body.code, 'SYNC_TERMINAL_MISMATCH');
+
+    const deleteStale = await requestJson(
+      'DELETE',
+      `${API_URL}/api/sync/tickets`,
+      {
+        mutations: [
+          {
+            ticketId: cancellableTicket.id,
+            baseUpdatedAt: '2020-01-01T00:00:00.000Z',
+          },
+        ],
+      },
+      caja01Token,
+    );
+    assert.equal(deleteStale.status, 409);
+    assert.equal(deleteStale.body.code, 'SYNC_VERSION_CONFLICT');
+
+    const deleteOk = await requestJson(
+      'DELETE',
+      `${API_URL}/api/sync/tickets`,
+      { mutations: [{ ticketId: cancellableTicket.id, baseUpdatedAt: cancellableUpdatedAt }] },
+      caja01Token,
+    );
+    assert.equal(deleteOk.status, 200, JSON.stringify(deleteOk.body));
+    assert.equal(deleteOk.body.summary.applied, 1);
+    assert.equal(deleteOk.body.summary.replayed, 0);
+    const deleteResult = deleteOk.body.results[0];
+    assert.equal(deleteResult.status, 'CANCELLED');
+    assert.ok(deleteResult.deletedAt, 'DELETE debe crear un tombstone con deletedAt');
+    assert.equal(deleteResult.boardedAt, null);
+    assert.ok(Date.parse(deleteResult.updatedAt) > Date.parse(cancellableUpdatedAt));
+
+    const deleteReplay = await requestJson(
+      'DELETE',
+      `${API_URL}/api/sync/tickets`,
+      { mutations: [{ ticketId: cancellableTicket.id, baseUpdatedAt: cancellableUpdatedAt }] },
+      caja01Token,
+    );
+    assert.equal(deleteReplay.status, 200);
+    assert.equal(deleteReplay.body.summary.replayed, 1);
+    assert.equal(deleteReplay.body.results[0].status, 'CANCELLED');
+    assert.equal(deleteReplay.body.results[0].deletedAt, deleteResult.deletedAt);
+
+    const patchCancelled = await requestJson(
+      'PATCH',
+      `${API_URL}/api/sync/tickets`,
+      { mutations: [{ ticketId: cancellableTicket.id, baseUpdatedAt: deleteResult.updatedAt, boardedAt }] },
+      caja01Token,
+    );
+    assert.equal(patchCancelled.status, 409);
+    assert.equal(patchCancelled.body.code, 'TICKET_CANCELLED');
+
+    const mutationRows = await pool.query(
+      `SELECT id, status, boarded_at, deleted_at
+         FROM tickets
+        WHERE tenant_id = $1 AND id = ANY($2::text[])
+        ORDER BY id`,
+      [TENANT_ID, [boardableTicket.id, cancellableTicket.id]],
+    );
+    assert.equal(mutationRows.rows.length, 2);
+    const boardedRow = mutationRows.rows.find((row) => row.id === boardableTicket.id);
+    const tombstoneRow = mutationRows.rows.find((row) => row.id === cancellableTicket.id);
+    assert.ok(boardedRow && tombstoneRow);
+    assert.equal(boardedRow.status, 'BOARDED');
+    assert.equal(boardedRow.boarded_at, boardedAt);
+    assert.equal(boardedRow.deleted_at, null);
+    assert.equal(tombstoneRow.status, 'CANCELLED');
+    assert.ok(tombstoneRow.deleted_at, 'el tombstone no debe borrarse fisicamente');
+
+    const mutationAudits = await pool.query(
+      `SELECT action, entity_id, actor_user_id
+         FROM audit_logs
+        WHERE tenant_id = $1 AND action IN ('sync.ticket_boarded', 'sync.ticket_cancelled')`,
+      [TENANT_ID],
+    );
+    assert.ok(
+      mutationAudits.rows.some(
+        (row) =>
+          row.action === 'sync.ticket_boarded' &&
+          row.entity_id === boardableTicket.id &&
+          row.actor_user_id === DISPATCHER_ID,
+      ),
+      'debe auditar el abordaje sincronizado',
+    );
+    assert.ok(
+      mutationAudits.rows.some(
+        (row) =>
+          row.action === 'sync.ticket_cancelled' &&
+          row.entity_id === cancellableTicket.id &&
+          row.actor_user_id === DISPATCHER_ID,
+      ),
+      'debe auditar la cancelacion sincronizada',
+    );
+    console.log('[e2e] PUT/PATCH/DELETE sync: boarded, tombstone, replay idempotente y conflictos 403/409 verificados');
+
+    // --- Descarga incremental por keyset con tombstones ---
+    const changesFirst = await requestJson(
+      'GET',
+      `${API_URL}/api/sync/changes?limit=2`,
+      undefined,
+      caja01Token,
+    );
+    assert.equal(changesFirst.status, 200, JSON.stringify(changesFirst.body));
+    assert.equal(changesFirst.body.tickets.length, 2, 'la pagina debe respetar limit=2');
+    assert.equal(changesFirst.body.hasMore, true);
+    assert.ok(changesFirst.body.nextCursor);
+    assert.deepEqual(
+      {
+        updatedAt: changesFirst.body.nextCursor.updatedAt,
+        id: changesFirst.body.nextCursor.id,
+      },
+      {
+        updatedAt: changesFirst.body.tickets.at(-1).updatedAt,
+        id: changesFirst.body.tickets.at(-1).id,
+      },
+    );
+
+    const collectedTickets = [...changesFirst.body.tickets];
+    let changesCursor = changesFirst.body.nextCursor;
+    let guard = 0;
+    while (changesCursor && guard < 25) {
+      guard += 1;
+      const page = await requestJson(
+        'GET',
+        `${API_URL}/api/sync/changes?since=${encodeURIComponent(changesCursor.updatedAt)}&sinceId=${encodeURIComponent(changesCursor.id)}&limit=2`,
+        undefined,
+        caja01Token,
+      );
+      assert.equal(page.status, 200, JSON.stringify(page.body));
+      for (const ticket of page.body.tickets) {
+        const strictlyAfter =
+          ticket.updatedAt > changesCursor.updatedAt ||
+          (ticket.updatedAt === changesCursor.updatedAt && ticket.id > changesCursor.id);
+        assert.ok(strictlyAfter, 'la paginacion keyset debe avanzar estrictamente');
+        collectedTickets.push(ticket);
+      }
+      changesCursor = page.body.nextCursor;
+      if (!page.body.hasMore) break;
+    }
+
+    const collectedIds = collectedTickets.map((ticket) => ticket.id);
+    assert.equal(new Set(collectedIds).size, collectedIds.length, 'sin duplicados entre paginas');
+    for (let index = 1; index < collectedTickets.length; index += 1) {
+      const previous = collectedTickets[index - 1];
+      const current = collectedTickets[index];
+      assert.ok(
+        previous.updatedAt < current.updatedAt ||
+          (previous.updatedAt === current.updatedAt && previous.id < current.id),
+        'el orden debe ser (updatedAt, id) ascendente',
+      );
+    }
+    const totalTenantTickets = Number(
+      (await pool.query('SELECT count(*)::int AS count FROM tickets WHERE tenant_id = $1', [TENANT_ID])).rows[0]
+        .count,
+    );
+    assert.equal(collectedTickets.length, totalTenantTickets, 'todas las filas del tenant deben descargarse');
+    const downloadedBoardable = collectedTickets.find((ticket) => ticket.id === boardableTicket.id);
+    assert.ok(downloadedBoardable, 'changes debe incluir el boleto abordado');
+    assert.equal(downloadedBoardable.status, 'BOARDED');
+    assert.equal(downloadedBoardable.boardedAt, boardedAt);
+    const downloadedTombstone = collectedTickets.find((ticket) => ticket.id === cancellableTicket.id);
+    assert.ok(downloadedTombstone, 'changes debe incluir tombstones CANCELLED');
+    assert.equal(downloadedTombstone.status, 'CANCELLED');
+    assert.equal(downloadedTombstone.deletedAt, deleteResult.deletedAt);
+
+    const incompleteChangesQuery = await requestJson(
+      'GET',
+      `${API_URL}/api/sync/changes?since=2030-01-01T00%3A00%3A00.000Z`,
+      undefined,
+      caja01Token,
+    );
+    assert.equal(incompleteChangesQuery.status, 400);
+    assert.equal(incompleteChangesQuery.body.code, 'VALIDATION_ERROR');
+    const unauthenticatedChanges = await requestJson('GET', `${API_URL}/api/sync/changes`);
+    assert.equal(unauthenticatedChanges.status, 401);
+    assert.equal(unauthenticatedChanges.body.code, 'AUTH_TOKEN_INVALID');
+    console.log('[e2e] GET /api/sync/changes keyset verificado (tombstones incluidos, 400/401 negativos)');
+
+    // --- Escenario multi-sucursal: 5 sucursales, 10 boletos y 8 asientos disponibles en s2->s3 ---
+    const branchCodes = ['SUC-01', 'SUC-02', 'SUC-03', 'SUC-04', 'SUC-05'];
+    const branchTokens = [];
+    for (const branchCode of branchCodes) {
+      const branchLogin = await login(DISPATCHER_ID, DISPATCHER_PIN, branchCode);
+      assert.equal(branchLogin.status, 200, JSON.stringify(branchLogin.body));
+      assert.equal(branchLogin.body.lease.terminalId, branchCode);
+      assert.equal(decodeJwtPayload(branchLogin.body.accessToken).terminalId, branchCode);
+      branchTokens.push(branchLogin.body.accessToken);
+    }
+
+    const branchTicketsByBranch = new Map(branchCodes.map((code) => [code, []]));
+    const branchScenarioCreatedAt = new Date().toISOString();
+    for (let seatNumber = 1; seatNumber <= 10; seatNumber += 1) {
+      // Asientos 1-5 y 9-10: s0->s3. Asientos 6-8: s0->s2 (no bloquean s2->s3).
+      const isIntermediateDestination = seatNumber >= 6 && seatNumber <= 8;
+      let branchIndex;
+      if (seatNumber <= 5) branchIndex = seatNumber - 1;
+      else if (seatNumber <= 8) branchIndex = seatNumber - 6;
+      else branchIndex = seatNumber - 6;
+      const branchCode = branchCodes[branchIndex];
+      // Rango 4xxx/5xxx propio: 2xxx/3xxx ya se usaron en las pruebas de mutaciones.
+      const seatSuffix = String(4000 + seatNumber).padStart(12, '0');
+      const ticket = {
+        ...makePosTicket({
+          id: `01900000-0000-7000-8000-${seatSuffix}`,
+          saleGroupId: `01900000-0000-7000-8000-${String(5000 + seatNumber).padStart(12, '0')}`,
+          saleIdempotencyKey: `e2e-branch-sale-${String(seatNumber).padStart(2, '0')}`,
+          folio: `${branchCode}-FAC-S${String(seatNumber).padStart(2, '0')}`,
+          seatNumber,
+          terminalId: branchCode,
+          createdAt: branchScenarioCreatedAt,
+        }),
+        tripId: TRIP_TOMORROW_ID,
+        branchId: BRANCH_IDS[branchIndex],
+        originStopId: STOP_S0,
+        destinationStopId: isIntermediateDestination ? STOP_S2 : STOP_S3,
+      };
+      if (isIntermediateDestination) {
+        ticket.priceCents = 4200;
+        ticket.taxCents = 579;
+      }
+      branchTicketsByBranch.get(branchCode).push(ticket);
+    }
+
+    for (let branchIndex = 0; branchIndex < branchCodes.length; branchIndex += 1) {
+      const branchCode = branchCodes[branchIndex];
+      const tickets = branchTicketsByBranch.get(branchCode);
+      assert.equal(tickets.length, 2, `${branchCode} debe vender 2 boletos`);
+      const upload = await requestJson(
+        'PUT',
+        `${API_URL}/api/sync/tickets`,
+        { tickets },
+        branchTokens[branchIndex],
+      );
+      assert.equal(upload.status, 200, `${branchCode}: ${JSON.stringify(upload.body)}`);
+      assert.deepEqual(upload.body.summary, { received: 2, applied: 2, replayed: 0 });
+      assert.deepEqual(
+        upload.body.results.map((result) => result.status),
+        ['ACTIVE', 'ACTIVE'],
+      );
+    }
+
+    const branchTripTickets = await pool.query(
+      `SELECT id, seat_number, terminal_id, branch_id, origin_stop_id, destination_stop_id, status, deleted_at
+         FROM tickets
+        WHERE tenant_id = $1 AND trip_id = $2
+        ORDER BY seat_number`,
+      [TENANT_ID, TRIP_TOMORROW_ID],
+    );
+    assert.equal(branchTripTickets.rows.length, 10, 'deben existir 10 boletos del escenario multi-sucursal');
+    assert.deepEqual(
+      branchTripTickets.rows.map((row) => row.seat_number),
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    );
+    const branchIdByCode = new Map(seededBranches.rows.map((row) => [row.code, row.id]));
+    for (const row of branchTripTickets.rows) {
+      assert.equal(row.status, 'ACTIVE');
+      assert.equal(row.deleted_at, null);
+      assert.ok(branchCodes.includes(row.terminal_id), 'cada boleto debe pertenecer a una sucursal valida');
+      assert.equal(row.branch_id, branchIdByCode.get(row.terminal_id), 'branch_id debe corresponder a la sucursal');
+      const expectedDestination = row.seat_number >= 6 && row.seat_number <= 8 ? STOP_S2 : STOP_S3;
+      assert.equal(row.origin_stop_id, STOP_S0);
+      assert.equal(row.destination_stop_id, expectedDestination);
+    }
+
+    const segmentAvailability = async (segmentStartOrder, segmentEndOrder) => {
+      const occupied = await pool.query(
+        `SELECT DISTINCT t.seat_number
+           FROM tickets t
+           JOIN route_stops origin_stop ON origin_stop.id = t.origin_stop_id
+           JOIN route_stops destination_stop ON destination_stop.id = t.destination_stop_id
+          WHERE t.tenant_id = $1
+            AND t.trip_id = $2
+            AND t.status = 'ACTIVE'
+            AND t.deleted_at IS NULL
+            AND GREATEST($3::int, origin_stop.stop_order) < LEAST($4::int, destination_stop.stop_order)
+          ORDER BY t.seat_number`,
+        [TENANT_ID, TRIP_TOMORROW_ID, segmentStartOrder, segmentEndOrder],
+      );
+      return occupied.rows.map((row) => row.seat_number);
+    };
+
+    const vehicleResult = await pool.query(
+      `SELECT vehicles.total_seats
+         FROM trips
+         JOIN vehicles ON vehicles.id = trips.vehicle_id
+        WHERE trips.id = $1 AND trips.tenant_id = $2`,
+      [TRIP_TOMORROW_ID, TENANT_ID],
+    );
+    const totalSeats = vehicleResult.rows[0].total_seats;
+    assert.equal(totalSeats, 15);
+
+    const occupiedS2S3 = await segmentAvailability(2, 3);
+    assert.deepEqual(
+      occupiedS2S3,
+      [1, 2, 3, 4, 5, 9, 10],
+      'en s2->s3 solo bloquean los boletos cuyo tramo cruza s2->s3',
+    );
+    assert.equal(totalSeats - occupiedS2S3.length, 8, 'deben quedar 8 asientos disponibles en s2->s3');
+
+    const occupiedS0S2 = await segmentAvailability(0, 2);
+    assert.deepEqual(
+      occupiedS0S2,
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      'en s0->s2 bloquean los boletos s0->s2 y tambien los s0->s3 por solapamiento de tramos',
+    );
+    assert.equal(totalSeats - occupiedS0S2.length, 5, 'en s0->s2 deben quedar 5 asientos disponibles');
+
+    // Lectura final via API: los 10 boletos del viaje quedan replicables para las terminales.
+    const finalSummary = await requestJson(
+      'GET',
+      `${API_URL}/api/sync/changes?limit=200`,
+      undefined,
+      caja01Token,
+    );
+    assert.equal(finalSummary.status, 200, JSON.stringify(finalSummary.body));
+    const scenarioSeatsOnTrip = finalSummary.body.tickets
+      .filter(
+        (ticket) =>
+          ticket.tripId === TRIP_TOMORROW_ID &&
+          ticket.status === 'ACTIVE' &&
+          ticket.deletedAt === null,
+      )
+      .map((ticket) => ticket.seatNumber)
+      .sort((a, b) => a - b);
+    assert.deepEqual(scenarioSeatsOnTrip, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+    console.log(
+      '[e2e] escenario multi-sucursal verificado: 5 sucursales, 10 boletos, 7 bloqueados y 8 disponibles en s2->s3',
+    );
     console.log('[e2e] OK: pruebas end-to-end completadas');
   } finally {
     await pool.end();

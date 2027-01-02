@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Delete, KeyRound, LogIn, ShieldCheck } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
-import { DEFAULT_TENANT_ID } from '@/app/container';
 import { useServices } from '@/app/services-context';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -31,8 +30,8 @@ export function PinLogin() {
   const [error, setError] = useState<string | null>(null);
 
   const operatorsQuery = useQuery({
-    queryKey: ['operators', DEFAULT_TENANT_ID],
-    queryFn: () => listOperators(services.db, DEFAULT_TENANT_ID),
+    queryKey: ['operators', services.tenantId],
+    queryFn: () => listOperators(services.db, services.tenantId),
     staleTime: 60_000,
   });
   const operators = operatorsQuery.data ?? [];
@@ -44,16 +43,18 @@ export function PinLogin() {
   const loginMutation = useMutation({
     mutationFn: (input: { userId: string; pin: string }) =>
       services.authenticateWithPin.execute({
-        tenantId: DEFAULT_TENANT_ID,
+        tenantId: services.tenantId,
         userId: input.userId,
         pin: input.pin,
         terminalId,
       }),
-    onSuccess: (result) => {
+    onSuccess: (result, variables) => {
       setPin('');
       setError(null);
       queryClient.clear();
       login(result);
+      // Cloud auth is best-effort so the booth never waits on internet to sell.
+      void services.connectCloudSession({ userId: result.user.id, pin: variables.pin });
     },
     onError: (cause) => {
       setPin('');

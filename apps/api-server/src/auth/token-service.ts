@@ -41,15 +41,22 @@ export interface AccessTokenService {
   verify(token: string): Promise<AccessTokenClaims>;
 }
 
-const claimsSchema = z.object({
-  sub: z.string().trim().min(1).max(128),
-  tid: z.string().trim().min(1).max(128),
-  role: z.enum(USER_ROLES),
-  terminalId: terminalIdSchema,
-  jti: z.string().trim().min(1).max(128),
-  iat: z.number().int(),
-  exp: z.number().int(),
-});
+const claimsSchema = z
+  .object({
+    sub: z.string().trim().min(1).max(128),
+    tid: z.string().trim().min(1).max(128),
+    /** PowerSync reads the tenant from `tenant_id`; both claims must agree. */
+    tenant_id: z.string().trim().min(1).max(128),
+    role: z.enum(USER_ROLES),
+    terminalId: terminalIdSchema,
+    jti: z.string().trim().min(1).max(128),
+    iat: z.number().int(),
+    exp: z.number().int(),
+  })
+  .refine((claims) => claims.tid === claims.tenant_id, {
+    message: 'tid and tenant_id claims must match',
+    path: ['tenant_id'],
+  });
 
 function toIso(epochSeconds: number): string {
   return new Date(epochSeconds * 1000).toISOString();
@@ -80,6 +87,7 @@ export function createAccessTokenService(config: AccessTokenServiceConfig): Acce
       const expiresAt = issuedAt + ttlSeconds;
       const token = await new SignJWT({
         tid: input.tenantId,
+        tenant_id: input.tenantId,
         role: input.role,
         terminalId: input.terminalId,
       })

@@ -1,8 +1,10 @@
-import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
 import type {
   AuditLog,
   AuditLogRepository,
+  Branch,
+  BranchRepository,
   CashShift,
   CashShiftClosePatch,
   CashShiftRepository,
@@ -32,6 +34,7 @@ import type {
 import type { AppDatabase } from './client';
 import {
   auditLogs,
+  branches,
   cashShifts,
   counters,
   refreshTokens,
@@ -53,6 +56,54 @@ export function createDrizzleRepositories(db: AppDatabase): Repositories {
     async findById(id) {
       const rows = await db.select().from(tenants).where(and(eq(tenants.id, id), notDeleted(tenants))).limit(1);
       return rows[0] ?? null;
+    },
+  };
+
+  const branchRepo: BranchRepository = {
+    async findById(tenantId, id) {
+      const rows = await db
+        .select()
+        .from(branches)
+        .where(and(eq(branches.tenantId, tenantId), eq(branches.id, id), notDeleted(branches)))
+        .limit(1);
+      return (rows[0] as Branch | undefined) ?? null;
+    },
+    async findByCode(tenantId, code) {
+      const rows = await db
+        .select()
+        .from(branches)
+        .where(and(eq(branches.tenantId, tenantId), eq(branches.code, code), notDeleted(branches)))
+        .limit(1);
+      return (rows[0] as Branch | undefined) ?? null;
+    },
+    async findByRouteStop(tenantId, routeStopId) {
+      const rows = await db
+        .select()
+        .from(branches)
+        .where(
+          and(
+            eq(branches.tenantId, tenantId),
+            eq(branches.routeStopId, routeStopId),
+            eq(branches.isActive, true),
+            notDeleted(branches),
+          ),
+        )
+        .limit(1);
+      return (rows[0] as Branch | undefined) ?? null;
+    },
+    async listByTenant(tenantId) {
+      const rows = await db
+        .select()
+        .from(branches)
+        .where(and(eq(branches.tenantId, tenantId), notDeleted(branches)))
+        .orderBy(asc(branches.code));
+      return rows as Branch[];
+    },
+    async markLastSeen(tenantId, id, lastSeenAt) {
+      await db
+        .update(branches)
+        .set({ lastSeenAt })
+        .where(and(eq(branches.tenantId, tenantId), eq(branches.id, id), notDeleted(branches)));
     },
   };
 
@@ -170,6 +221,14 @@ export function createDrizzleRepositories(db: AppDatabase): Repositories {
         .limit(1);
       return (rows[0] as Ticket | undefined) ?? null;
     },
+    async findByIdIncludingDeleted(tenantId, id) {
+      const rows = await db
+        .select()
+        .from(tickets)
+        .where(and(eq(tickets.tenantId, tenantId), eq(tickets.id, id)))
+        .limit(1);
+      return (rows[0] as Ticket | undefined) ?? null;
+    },
     async listByTrip(tenantId, tripId) {
       const rows = await db
         .select()
@@ -209,11 +268,31 @@ export function createDrizzleRepositories(db: AppDatabase): Repositories {
         .limit(limit ?? 1000);
       return rows as Ticket[];
     },
+    async listUpdatedSince(tenantId, cursor, limit) {
+      const where =
+        cursor === null
+          ? eq(tickets.tenantId, tenantId)
+          : and(
+              eq(tickets.tenantId, tenantId),
+              or(
+                gt(tickets.updatedAt, cursor.updatedAt),
+                and(eq(tickets.updatedAt, cursor.updatedAt), gt(tickets.id, cursor.id)),
+              ),
+            );
+      const rows = await db
+        .select()
+        .from(tickets)
+        .where(where)
+        .orderBy(asc(tickets.updatedAt), asc(tickets.id))
+        .limit(limit);
+      return rows as Ticket[];
+    },
     async insert(ticket) {
       await db.insert(tickets).values({
         id: ticket.id,
         tenantId: ticket.tenantId,
         tripId: ticket.tripId,
+        branchId: ticket.branchId,
         saleGroupId: ticket.saleGroupId,
         saleIdempotencyKey: ticket.saleIdempotencyKey,
         cashShiftId: ticket.cashShiftId,
@@ -231,6 +310,7 @@ export function createDrizzleRepositories(db: AppDatabase): Repositories {
         paymentStatus: ticket.paymentStatus,
         saleChannel: ticket.saleChannel,
         status: ticket.status,
+        conflictFlag: ticket.conflictFlag,
         qrToken: ticket.qrToken,
         boardedAt: ticket.boardedAt,
         terminalId: ticket.terminalId,
@@ -288,6 +368,12 @@ export function createDrizzleRepositories(db: AppDatabase): Repositories {
       await db
         .update(cashShifts)
         .set(patch)
+        .where(and(eq(cashShifts.tenantId, tenantId), eq(cashShifts.id, id), notDeleted(cashShifts)));
+    },
+    async markBackupExported(tenantId, id, backupExported, updatedAt) {
+      await db
+        .update(cashShifts)
+        .set({ backupExported, updatedAt })
         .where(and(eq(cashShifts.tenantId, tenantId), eq(cashShifts.id, id), notDeleted(cashShifts)));
     },
   };
@@ -384,6 +470,7 @@ export function createDrizzleRepositories(db: AppDatabase): Repositories {
 
   return {
     tenants: tenantRepo,
+    branches: branchRepo,
     users: userRepo,
     routes: routeRepo,
     vehicles: vehicleRepo,

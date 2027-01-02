@@ -61,6 +61,7 @@ describe('PowerSync sync-rules.yaml (edition 3)', () => {
     }
     expect([...tables].sort()).toEqual([
       'audit_logs',
+      'branches',
       'cash_shifts',
       'drivers',
       'route_fares',
@@ -85,6 +86,7 @@ describe('PowerSync sync-rules.yaml (edition 3)', () => {
     // which PowerSync requires; `counters` (composite PK) is local-only.
     const expectedIdTables = new Set([
       'tenants',
+      'branches',
       'users',
       'routes',
       'route_stops',

@@ -60,10 +60,26 @@ export interface Tenant {
   rfc: string;
   logoUrl: string | null;
   primaryColor: string;
+  /** Cloud VPS or DDNS URL terminals use to reach the sync backend. */
+  syncEndpointUrl: string | null;
   activePaymentGateways: string[];
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
+}
+
+/**
+ * Physical or intermediate branch/terminal. `routeStopId` links the branch to
+ * the stop where its ticket booth operates so sales resolve origin and issuer.
+ */
+export interface Branch extends BaseEntity {
+  code: string;
+  name: string;
+  routeStopId: string | null;
+  address: string | null;
+  isMainHub: boolean;
+  lastSeenAt: string | null;
+  isActive: boolean;
 }
 
 export interface User extends BaseEntity {
@@ -108,6 +124,8 @@ export interface Route extends BaseEntity {
 
 export interface RouteStop extends BaseEntity {
   routeId: string;
+  /** Null for passing stops without a ticket booth (no branch). */
+  branchId: string | null;
   stopName: string;
   stopOrder: number;
   estimatedMinutesFromOrigin: number;
@@ -176,6 +194,8 @@ export interface Trip extends BaseEntity {
 
 export interface Ticket extends BaseEntity {
   tripId: string;
+  /** Issuing branch/terminal; null for online sales or legacy pre-v1.1 rows. */
+  branchId: string | null;
   saleGroupId: string;
   saleIdempotencyKey: string;
   cashShiftId: string | null;
@@ -194,6 +214,8 @@ export interface Ticket extends BaseEntity {
   paymentStatus: PaymentStatus;
   saleChannel: SaleChannel;
   status: TicketStatus;
+  /** Set when this ticket was involved in a double-booking conflict during sync. */
+  conflictFlag: boolean;
   qrToken: string;
   boardedAt: string | null;
   terminalId: string | null;
@@ -201,6 +223,8 @@ export interface Ticket extends BaseEntity {
 }
 
 export interface CashShift extends BaseEntity {
+  /** Branch that owns the terminal; null for legacy rows created before branches. */
+  branchId: string | null;
   terminalId: string;
   userId: string;
   openedAt: string;
@@ -208,10 +232,14 @@ export interface CashShift extends BaseEntity {
   openingCashCents: number;
   expectedCashCents: number | null;
   declaredCashCents: number | null;
+  /** True when the Z-close backup was exported to local/USB storage. */
+  backupExported: boolean;
   notes: string | null;
 }
 
 export interface TripLiquidation extends BaseEntity {
+  /** Branch where the driver settles the trip (origin branch by default). */
+  branchId: string | null;
   tripId: string;
   grossIncomeCents: number;
   fuelExpenseCents: number;

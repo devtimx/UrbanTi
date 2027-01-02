@@ -1,8 +1,10 @@
-import type { RouteFare, RouteStop, SeatLayout } from '@urbanti/shared-domain';
+import { eq } from 'drizzle-orm';
+import type { Branch, RouteFare, RouteStop, SeatLayout } from '@urbanti/shared-domain';
 import { createSprinter19Layout, createUrvan15Layout } from '@urbanti/shared-domain';
 import type { AppDatabase } from './client';
 import type { SqliteExecutor } from './executor';
 import {
+  branches,
   drivers,
   routeFares,
   routeStops,
@@ -30,6 +32,15 @@ export const SEED_STOP_IDS = {
   s3: '01900000-0000-7000-8000-000000000404',
   f0: '01900000-0000-7000-8000-000000000411',
   f1: '01900000-0000-7000-8000-000000000412',
+} as const;
+
+/** Five seeded branches (SUC-01..SUC-05) bound to route stops for multi-branch sync. */
+export const SEED_BRANCH_IDS = {
+  s0: '01900000-0000-7000-8000-000000000801',
+  s1: '01900000-0000-7000-8000-000000000802',
+  s2: '01900000-0000-7000-8000-000000000803',
+  s3: '01900000-0000-7000-8000-000000000804',
+  f0: '01900000-0000-7000-8000-000000000805',
 } as const;
 
 export const SEED_TRIP_FIXED_AM_ID = '01900000-0000-7000-8000-000000000501';
@@ -101,10 +112,13 @@ export async function seedDatabase(
     { key: 'f1', name: 'Zamora', order: 1, minutes: 120 },
   ] as const;
 
+  // Stops are inserted first without a branch to break the circular FK with
+  // `branches.route_stop_id`; the booth link is applied right after branching.
   const stopRows: RouteStop[] = [
     ...fixedStops.map((stop) => ({
       ...base(SEED_STOP_IDS[stop.key]),
       routeId: SEED_ROUTE_FIXED_ID,
+      branchId: null,
       stopName: stop.name,
       stopOrder: stop.order,
       estimatedMinutesFromOrigin: stop.minutes,
@@ -112,10 +126,71 @@ export async function seedDatabase(
     ...fillStops.map((stop) => ({
       ...base(SEED_STOP_IDS[stop.key]),
       routeId: SEED_ROUTE_FILL_ID,
+      branchId: null,
       stopName: stop.name,
       stopOrder: stop.order,
       estimatedMinutesFromOrigin: stop.minutes,
     })),
+  ];
+
+  const branchRows: Branch[] = [
+    {
+      ...base(SEED_BRANCH_IDS.s0),
+      code: 'SUC-01',
+      name: 'Terminal Matriz Morelia',
+      routeStopId: SEED_STOP_IDS.s0,
+      address: 'Morelia, Michoacan',
+      isMainHub: true,
+      lastSeenAt: null,
+      isActive: true,
+    },
+    {
+      ...base(SEED_BRANCH_IDS.s1),
+      code: 'SUC-02',
+      name: 'Sucursal Cointzio',
+      routeStopId: SEED_STOP_IDS.s1,
+      address: 'Cointzio, Michoacan',
+      isMainHub: false,
+      lastSeenAt: null,
+      isActive: true,
+    },
+    {
+      ...base(SEED_BRANCH_IDS.s2),
+      code: 'SUC-03',
+      name: 'Sucursal Tiripetio',
+      routeStopId: SEED_STOP_IDS.s2,
+      address: 'Tiripetio, Michoacan',
+      isMainHub: false,
+      lastSeenAt: null,
+      isActive: true,
+    },
+    {
+      ...base(SEED_BRANCH_IDS.s3),
+      code: 'SUC-04',
+      name: 'Sucursal Patzcuaro',
+      routeStopId: SEED_STOP_IDS.s3,
+      address: 'Patzcuaro, Michoacan',
+      isMainHub: false,
+      lastSeenAt: null,
+      isActive: true,
+    },
+    {
+      ...base(SEED_BRANCH_IDS.f0),
+      code: 'SUC-05',
+      name: 'Sucursal Quiroga',
+      routeStopId: SEED_STOP_IDS.f0,
+      address: 'Quiroga, Michoacan',
+      isMainHub: false,
+      lastSeenAt: null,
+      isActive: true,
+    },
+  ];
+  const stopBranchLinks: Array<[string, string]> = [
+    [SEED_STOP_IDS.s0, SEED_BRANCH_IDS.s0],
+    [SEED_STOP_IDS.s1, SEED_BRANCH_IDS.s1],
+    [SEED_STOP_IDS.s2, SEED_BRANCH_IDS.s2],
+    [SEED_STOP_IDS.s3, SEED_BRANCH_IDS.s3],
+    [SEED_STOP_IDS.f0, SEED_BRANCH_IDS.f0],
   ];
 
   const fixedMatrix: Array<[number, number, number]> = [
@@ -168,6 +243,7 @@ export async function seedDatabase(
       rfc: 'TSA010101ABC',
       logoUrl: null,
       primaryColor: '#2563EB',
+      syncEndpointUrl: null,
       activePaymentGateways: ['mercadopago', 'conekta'],
       createdAt: ts,
       updatedAt: ts,
@@ -234,6 +310,13 @@ export async function seedDatabase(
     ]);
 
     await db.insert(routeStops).values(stopRows);
+    await db.insert(branches).values(branchRows);
+    for (const [stopId, branchId] of stopBranchLinks) {
+      await db
+        .update(routeStops)
+        .set({ branchId })
+        .where(eq(routeStops.id, stopId));
+    }
     await db.insert(routeFares).values(fareRows);
 
     await db.insert(vehicles).values([

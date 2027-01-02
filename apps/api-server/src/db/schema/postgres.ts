@@ -34,6 +34,8 @@ export const tenants = pgTable('tenants', {
   rfc: text('rfc').notNull(),
   logoUrl: text('logo_url'),
   primaryColor: text('primary_color').notNull(),
+  /** Cloud VPS or DDNS endpoint where terminals sync; editable by the owner. */
+  syncEndpointUrl: text('sync_endpoint_url'),
   activePaymentGateways: jsonb('active_payment_gateways').$type<string[]>().notNull(),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
@@ -81,6 +83,30 @@ export const routes = pgTable(
   (table) => [index('routes_tenant_idx').on(table.tenantId)],
 );
 
+export const branches = pgTable(
+  'branches',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id')
+      .notNull()
+      .references(() => tenants.id),
+    code: text('code').notNull(),
+    name: text('name').notNull(),
+    routeStopId: text('route_stop_id'),
+    address: text('address'),
+    isMainHub: boolean('is_main_hub').notNull().default(false),
+    lastSeenAt: text('last_seen_at'),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    deletedAt: text('deleted_at'),
+  },
+  (table) => [
+    uniqueIndex('branches_tenant_code_uq').on(table.tenantId, table.code),
+    index('branches_tenant_idx').on(table.tenantId),
+  ],
+);
+
 export const routeStops = pgTable(
   'route_stops',
   {
@@ -91,6 +117,7 @@ export const routeStops = pgTable(
     routeId: text('route_id')
       .notNull()
       .references(() => routes.id),
+    branchId: text('branch_id').references(() => branches.id),
     stopName: text('stop_name').notNull(),
     stopOrder: integer('stop_order').notNull(),
     estimatedMinutesFromOrigin: integer('estimated_minutes_from_origin').notNull(),
@@ -212,6 +239,7 @@ export const cashShifts = pgTable(
     tenantId: text('tenant_id')
       .notNull()
       .references(() => tenants.id),
+    branchId: text('branch_id').references(() => branches.id),
     terminalId: text('terminal_id').notNull(),
     userId: text('user_id')
       .notNull()
@@ -221,6 +249,7 @@ export const cashShifts = pgTable(
     openingCashCents: integer('opening_cash_cents').notNull(),
     expectedCashCents: integer('expected_cash_cents'),
     declaredCashCents: integer('declared_cash_cents'),
+    backupExported: boolean('backup_exported').notNull().default(false),
     notes: text('notes'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
@@ -239,6 +268,7 @@ export const tickets = pgTable(
     tripId: text('trip_id')
       .notNull()
       .references(() => trips.id),
+    branchId: text('branch_id').references(() => branches.id),
     saleGroupId: text('sale_group_id').notNull(),
     saleIdempotencyKey: text('sale_idempotency_key').notNull(),
     cashShiftId: text('cash_shift_id').references(() => cashShifts.id),
@@ -260,6 +290,7 @@ export const tickets = pgTable(
     paymentStatus: text('payment_status').$type<PaymentStatus>().notNull(),
     saleChannel: text('sale_channel').$type<SaleChannel>().notNull(),
     status: text('status').$type<TicketStatus>().notNull(),
+    conflictFlag: boolean('conflict_flag').notNull().default(false),
     qrToken: text('qr_token').notNull(),
     boardedAt: text('boarded_at'),
     terminalId: text('terminal_id'),
@@ -283,6 +314,7 @@ export const tripLiquidations = pgTable(
     tenantId: text('tenant_id')
       .notNull()
       .references(() => tenants.id),
+    branchId: text('branch_id').references(() => branches.id),
     tripId: text('trip_id')
       .notNull()
       .references(() => trips.id),
@@ -372,6 +404,7 @@ export const refreshTokens = pgTable(
 
 export const postgresSchema = {
   tenants,
+  branches,
   users,
   routes,
   routeStops,

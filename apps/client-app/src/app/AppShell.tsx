@@ -1,15 +1,20 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Outlet } from '@tanstack/react-router';
-import { LogOut, Printer, Settings2, Wifi, WifiOff } from 'lucide-react';
+import { LogOut, Printer, RefreshCw, Settings2, Wifi, WifiOff } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useOnlineStatus } from '@/app/use-connectivity';
+import { useServices } from '@/app/services-context';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { PinLogin } from '@/features/auth/PinLogin';
+import { CloudSessionBanner } from '@/features/sync/CloudSessionBanner';
+import { SyncStatusBadge } from '@/features/sync/SyncStatusBadge';
 import { PrinterProvider, usePrinter } from '@/hardware/printer/printer-context';
 import type { PaperWidth } from '@/hardware/printer/escpos-encoder';
+import { listBranches } from '@/db/queries';
 import { useSessionStore } from '@/store/session-store';
+import { useSyncStore } from '@/store/sync-store';
 
 function BrandMark() {
   return (
@@ -23,6 +28,18 @@ function BrandMark() {
       </div>
     </div>
   );
+}
+
+function formatTimestamp(iso: string | null): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString('es-MX', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 function PrinterPopover() {
@@ -102,9 +119,32 @@ function PrinterPopover() {
 }
 
 function Shell() {
+  const services = useServices();
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
   const { session, terminalId, signOut, refreshValidity } = useSessionStore();
+  const snapshot = useSyncStore((state) => state.snapshot);
+  const setSyncSnapshot = useSyncStore((state) => state.setSnapshot);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const tenantId = session?.tenantId ?? services.tenantId;
+
+  const branchesQuery = useQuery({
+    queryKey: ['branches', tenantId],
+    enabled: Boolean(session) && syncOpen,
+    queryFn: () => listBranches(services.db, tenantId),
+    staleTime: 5_000,
+    refetchInterval: syncOpen ? 15_000 : false,
+  });
+  const branches = branchesQuery.data ?? [];
+
+  useEffect(() => {
+    if (!session) return;
+    const unsubscribe = services.syncEngine.subscribe((next) => setSyncSnapshot(next));
+    void services.resumeSync();
+    return () => {
+      unsubscribe();
+    };
+  }, [session, services, setSyncSnapshot]);
 
   useEffect(() => {
     if (!session) return;
@@ -118,7 +158,22 @@ function Shell() {
 
   const handleSignOut = () => {
     queryClient.clear();
+    void services.disconnectCloudSession();
     signOut();
+  };
+
+  const handleSyncNow = () => {
+    void services.syncEngine
+      .syncNow()
+      .then(() => queryClient.invalidateQueries({ queryKey: ['branches', tenantId] }))
+      .catch(() => undefined);
+  };
+
+  const handleRetryBlocked = () => {
+    void services.syncEngine
+      .retryBlocked()
+      .then(() => queryClient.invalidateQueries({ queryKey: ['branches', tenantId] }))
+      .catch(() => undefined);
   };
 
   return (
@@ -141,13 +196,117 @@ function Shell() {
             >
               Corte de caja
             </Link>
+            <Link
+              to="/backup"
+              className="rounded-md px-3 py-1.5 text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground"
+              activeProps={{ className: 'bg-card text-foreground shadow-xs' }}
+            >
+              Respaldos
+            </Link>
           </nav>
 
           <div className="ml-auto flex items-center gap-2 sm:gap-3">
-            <Badge variant={online ? 'outline' : 'success'} className="hidden md:inline-flex">
+            <Badge variant={online ? 'outline' : 'success'} className="hidden xl:inline-flex">
               {online ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
               {online ? 'En línea' : 'Sin internet · Local'}
             </Badge>
+            <div className="relative">
+              <SyncStatusBadge onClick={() => setSyncOpen((value) => !value)} expanded={syncOpen} />
+              {syncOpen ? (
+                <div
+                  role="dialog"
+                  aria-label="Monitor de sincronización"
+                  className="absolute right-0 z-30 mt-2 w-[22rem] max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card p-4 shadow-lg"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-sm font-semibold">Monitor de sincronización</div>
+                    <Button variant="outline" size="sm" onClick={handleSyncNow} disabled={snapshot?.phase === 'SYNCING'}>
+                      <RefreshCw className={snapshot?.phase === 'SYNCING' ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
+                      Sincronizar
+                    </Button>
+                  </div>
+                  {snapshot ? (
+                    <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                      <div className="rounded-lg bg-muted/50 px-2.5 py-2">
+                        <dt className="text-muted-foreground">Pendientes de subir</dt>
+                        <dd className="tabular text-base font-bold">{snapshot.pendingUploads}</dd>
+                      </div>
+                      <div className="rounded-lg bg-muted/50 px-2.5 py-2">
+                        <dt className="text-muted-foreground">Mutaciones locales</dt>
+                        <dd className="tabular text-base font-bold">{snapshot.pendingMutations}</dd>
+                      </div>
+                      <div className="rounded-lg bg-muted/50 px-2.5 py-2">
+                        <dt className="text-muted-foreground">Bloqueados</dt>
+                        <dd className="tabular text-base font-bold">{snapshot.blockedUploads}</dd>
+                      </div>
+                      <div className="rounded-lg bg-muted/50 px-2.5 py-2">
+                        <dt className="text-muted-foreground">Última sincronización</dt>
+                        <dd className="font-semibold">{formatTimestamp(snapshot.lastSyncedAt)}</dd>
+                      </div>
+                    </dl>
+                  ) : (
+                    <p className="mt-3 text-xs text-muted-foreground">Sin estado de sincronización.</p>
+                  )}
+                  {snapshot?.lastError ? (
+                    <p className="mt-2 rounded-lg bg-destructive-soft px-2.5 py-2 text-xs text-red-800">
+                      {snapshot.lastError}
+                    </p>
+                  ) : null}
+                  {snapshot && snapshot.blockedUploads > 0 ? (
+                    <Button variant="outline" size="sm" className="mt-2 w-full" onClick={handleRetryBlocked}>
+                      Reintentar boletos bloqueados
+                    </Button>
+                  ) : null}
+                  {snapshot && snapshot.recentConflictNotices.length > 0 ? (
+                    <div className="mt-3 space-y-1.5">
+                      <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        Conflictos recientes
+                      </div>
+                      {snapshot.recentConflictNotices.map((notice) => (
+                        <p
+                          key={notice.id}
+                          className="rounded-lg border border-amber-200 bg-warning-soft/60 px-2.5 py-1.5 text-[11px] text-amber-900"
+                        >
+                          {notice.message}
+                        </p>
+                      ))}
+                    </div>
+                  ) : null}
+                  <div className="mt-3 border-t border-border pt-3">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      Sucursales · último contacto
+                    </div>
+                    {branchesQuery.isLoading ? (
+                      <div className="mt-2 h-16 animate-pulse rounded-lg bg-muted" />
+                    ) : branches.length === 0 ? (
+                      <p className="mt-2 text-xs text-muted-foreground">No hay sucursales configuradas.</p>
+                    ) : (
+                      <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto scrollbar-thin">
+                        {branches.map((branch) => (
+                          <li
+                            key={branch.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-1.5 text-xs"
+                          >
+                            <span>
+                              <span className="font-semibold">{branch.code}</span>{' '}
+                              <span className="text-muted-foreground">{branch.name}</span>
+                              {branch.isMainHub ? (
+                                <Badge variant="default" className="ml-1.5 px-1.5 py-0 text-[10px]">
+                                  Matriz
+                                </Badge>
+                              ) : null}
+                            </span>
+                            <span className="shrink-0 text-[11px] text-muted-foreground">
+                              {branch.lastSeenAt ? formatTimestamp(branch.lastSeenAt) : 'Sin reportar'}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+            </div>
             <Badge variant="neutral" className="hidden lg:inline-flex">
               Terminal {terminalId}
             </Badge>
@@ -177,6 +336,7 @@ function Shell() {
         </div>
       </header>
       <main className="mx-auto w-full max-w-[1500px] flex-1 px-4 py-5 sm:px-6 sm:py-6">
+        <CloudSessionBanner />
         <Outlet />
       </main>
     </div>

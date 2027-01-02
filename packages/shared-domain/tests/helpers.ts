@@ -5,13 +5,18 @@ import {
   DispatchTripUseCase,
   GetCashShiftReportUseCase,
   IssueRefreshTokenUseCase,
+  MarkCashShiftBackupUseCase,
   OpenCashShiftUseCase,
+  DeleteSyncedTicketUseCase,
+  ListTicketChangesUseCase,
+  PatchSyncedTicketUseCase,
   ReconcileSyncedPosTicketUseCase,
   RevokeRefreshTokenUseCase,
   RotateRefreshTokenUseCase,
   SellTicketUseCase,
   createSprinter19Layout,
   createUrvan15Layout,
+  type Branch,
   type Clock,
   type DomainEvent,
   type IdGenerator,
@@ -60,6 +65,11 @@ export const STOP_S3 = 'stop-s3';
 export const STOP_F0 = 'stop-f0';
 export const STOP_F1 = 'stop-f1';
 
+export const BRANCH_S0_ID = 'branch-s0';
+export const BRANCH_S1_ID = 'branch-s1';
+export const BRANCH_S2_ID = 'branch-s2';
+export const BRANCH_S3_ID = 'branch-s3';
+
 export const FIXED_DEPARTURE_DATE = '2030-01-15';
 export const FIXED_DEPARTURE_TIME = '12:00';
 export const TEST_NOW = new Date(2030, 0, 15, 10, 0, 0, 0);
@@ -98,9 +108,13 @@ export interface TestHarness {
   rotateRefreshToken: RotateRefreshTokenUseCase;
   revokeRefreshToken: RevokeRefreshTokenUseCase;
   reconcileSyncedTicket: ReconcileSyncedPosTicketUseCase;
+  patchSyncedTicket: PatchSyncedTicketUseCase;
+  deleteSyncedTicket: DeleteSyncedTicketUseCase;
+  listTicketChanges: ListTicketChangesUseCase;
   sellTicket: SellTicketUseCase;
   openShift: OpenCashShiftUseCase;
   closeShift: CloseCashShiftUseCase;
+  markCashShiftBackup: MarkCashShiftBackupUseCase;
   getShiftReport: GetCashShiftReportUseCase;
   dispatchTrip: DispatchTripUseCase;
 }
@@ -113,6 +127,7 @@ export function seedCatalog(store: InMemoryStore): void {
     rfc: 'TSA010101ABC',
     logoUrl: null,
     primaryColor: '#2563EB',
+    syncEndpointUrl: null,
     activePaymentGateways: ['mercadopago', 'conekta'],
     createdAt: TS,
     updatedAt: TS,
@@ -120,6 +135,50 @@ export function seedCatalog(store: InMemoryStore): void {
   };
   const otherTenant: Tenant = { ...tenant, id: OTHER_TENANT_ID, rfc: 'OTH010101XYZ', commercialName: 'Otra Linea' };
   store.tenants.push(tenant, otherTenant);
+
+  const branches: Branch[] = [
+    {
+      ...base(BRANCH_S0_ID),
+      code: TERMINAL_ID,
+      name: 'Terminal Matriz Morelia',
+      routeStopId: STOP_S0,
+      address: 'Morelia, Michoacan',
+      isMainHub: true,
+      lastSeenAt: null,
+      isActive: true,
+    },
+    {
+      ...base(BRANCH_S1_ID),
+      code: 'TERM-02',
+      name: 'Sucursal Cointzio',
+      routeStopId: STOP_S1,
+      address: 'Cointzio, Michoacan',
+      isMainHub: false,
+      lastSeenAt: null,
+      isActive: true,
+    },
+    {
+      ...base(BRANCH_S2_ID),
+      code: 'TERM-03',
+      name: 'Sucursal Tiripetio',
+      routeStopId: STOP_S2,
+      address: 'Tiripetio, Michoacan',
+      isMainHub: false,
+      lastSeenAt: null,
+      isActive: true,
+    },
+    {
+      ...base(BRANCH_S3_ID),
+      code: 'TERM-04',
+      name: 'Sucursal Patzcuaro',
+      routeStopId: STOP_S3,
+      address: 'Patzcuaro, Michoacan',
+      isMainHub: false,
+      lastSeenAt: null,
+      isActive: true,
+    },
+  ];
+  store.branches.push(...branches);
 
   const users: User[] = [
     { ...base(OWNER_ID), fullName: 'Laura Mendoza', role: 'OWNER', pinHash: `hash:${TEST_PINS.owner}`, isActive: true },
@@ -168,12 +227,12 @@ export function seedCatalog(store: InMemoryStore): void {
   store.routes.push(fixedRoute, fillRoute);
 
   const stops: RouteStop[] = [
-    { ...base(STOP_S0), routeId: ROUTE_FIXED_ID, stopName: 'Morelia', stopOrder: 0, estimatedMinutesFromOrigin: 0 },
-    { ...base(STOP_S1), routeId: ROUTE_FIXED_ID, stopName: 'Cointzio', stopOrder: 1, estimatedMinutesFromOrigin: 20 },
-    { ...base(STOP_S2), routeId: ROUTE_FIXED_ID, stopName: 'Tiripetio', stopOrder: 2, estimatedMinutesFromOrigin: 40 },
-    { ...base(STOP_S3), routeId: ROUTE_FIXED_ID, stopName: 'Patzcuaro', stopOrder: 3, estimatedMinutesFromOrigin: 60 },
-    { ...base(STOP_F0), routeId: ROUTE_FILL_ID, stopName: 'Quiroga', stopOrder: 0, estimatedMinutesFromOrigin: 0 },
-    { ...base(STOP_F1), routeId: ROUTE_FILL_ID, stopName: 'Zamora', stopOrder: 1, estimatedMinutesFromOrigin: 120 },
+    { ...base(STOP_S0), branchId: BRANCH_S0_ID, routeId: ROUTE_FIXED_ID, stopName: 'Morelia', stopOrder: 0, estimatedMinutesFromOrigin: 0 },
+    { ...base(STOP_S1), branchId: BRANCH_S1_ID, routeId: ROUTE_FIXED_ID, stopName: 'Cointzio', stopOrder: 1, estimatedMinutesFromOrigin: 20 },
+    { ...base(STOP_S2), branchId: BRANCH_S2_ID, routeId: ROUTE_FIXED_ID, stopName: 'Tiripetio', stopOrder: 2, estimatedMinutesFromOrigin: 40 },
+    { ...base(STOP_S3), branchId: BRANCH_S3_ID, routeId: ROUTE_FIXED_ID, stopName: 'Patzcuaro', stopOrder: 3, estimatedMinutesFromOrigin: 60 },
+    { ...base(STOP_F0), branchId: null, routeId: ROUTE_FILL_ID, stopName: 'Quiroga', stopOrder: 0, estimatedMinutesFromOrigin: 0 },
+    { ...base(STOP_F1), branchId: null, routeId: ROUTE_FILL_ID, stopName: 'Zamora', stopOrder: 1, estimatedMinutesFromOrigin: 120 },
   ];
   store.stops.push(...stops);
 
@@ -325,9 +384,13 @@ export function makeHarness(): TestHarness {
     rotateRefreshToken: new RotateRefreshTokenUseCase(refreshTokenDeps),
     revokeRefreshToken: new RevokeRefreshTokenUseCase(refreshTokenDeps),
     reconcileSyncedTicket: new ReconcileSyncedPosTicketUseCase({ uow, clock, ids, qrSigner: qr, events: eventBus }),
+    patchSyncedTicket: new PatchSyncedTicketUseCase({ uow, clock, ids }),
+    deleteSyncedTicket: new DeleteSyncedTicketUseCase({ uow, clock, ids }),
+    listTicketChanges: new ListTicketChangesUseCase({ uow }),
     sellTicket: new SellTicketUseCase({ uow, clock, ids, qrSigner: qr, events: eventBus }),
     openShift: new OpenCashShiftUseCase({ uow, clock, ids, events: eventBus }),
     closeShift: new CloseCashShiftUseCase({ uow, clock, ids, events: eventBus }),
+    markCashShiftBackup: new MarkCashShiftBackupUseCase({ uow, clock, ids }),
     getShiftReport: new GetCashShiftReportUseCase({ uow }),
     dispatchTrip: new DispatchTripUseCase({ uow, clock, ids, events: eventBus }),
   };

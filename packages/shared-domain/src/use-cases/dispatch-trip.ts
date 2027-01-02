@@ -90,9 +90,18 @@ export class DispatchTripUseCase {
         driverCommissionRateBps: route.driverCommissionBps,
       });
 
+      const routeStops = await repos.routes.findStopsByRoute(input.tenantId, trip.routeId);
+      const originStop = [...routeStops].sort((a, b) => a.stopOrder - b.stopOrder)[0] ?? null;
+      let branchId: string | null = null;
+      if (originStop?.branchId) {
+        const originBranch = await repos.branches.findById(input.tenantId, originStop.branchId);
+        branchId = originBranch?.id ?? null;
+      }
+
       const liquidation: TripLiquidation = {
         id: this.deps.ids.next(),
         tenantId: input.tenantId,
+        branchId,
         tripId: trip.id,
         grossIncomeCents: computed.grossIncomeCents,
         fuelExpenseCents: computed.fuelExpenseCents,

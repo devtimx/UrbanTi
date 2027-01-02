@@ -309,6 +309,8 @@ export function PosPage() {
       cart.clearSale();
       setSeatNotice(null);
       await invalidateAfterSale();
+      // Uploads the new POS_OFFLINE ticket in the background when cloud sync is available.
+      void services.syncEngine.notifyLocalChange().catch(() => undefined);
     } catch (cause) {
       setSaleError(describeError(cause));
       await invalidateAfterSale();

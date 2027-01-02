@@ -6,6 +6,7 @@ function stop(id: string, order: number): RouteStop {
     id,
     tenantId: 't1',
     routeId: 'r1',
+    branchId: null,
     stopName: id,
     stopOrder: order,
     estimatedMinutesFromOrigin: order * 20,

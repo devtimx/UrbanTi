@@ -1,13 +1,20 @@
 import initSqlJs, { type BindParams, type Database, type SqlJsStatic } from 'sql.js';
 import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
-import { QueuedSqliteExecutor } from '../executor';
+import { QueuedSqliteExecutor, assertSqliteHeader } from '../executor';
 import type { RunResult, SqlParam } from '../executor';
 
 let sqlJsPromise: Promise<SqlJsStatic> | null = null;
 
-function loadSqlJs(): Promise<SqlJsStatic> {
+function isNodeRuntime(): boolean {
+  return typeof process !== 'undefined' && Boolean(process.versions?.node) && typeof window === 'undefined';
+}
+
+/** Loads SQLite Wasm once per runtime; Node resolves the wasm next to the module, browsers use Vite's URL. */
+export function loadSqlJs(): Promise<SqlJsStatic> {
   if (!sqlJsPromise) {
-    sqlJsPromise = initSqlJs({ locateFile: (file) => (file.endsWith('.wasm') ? wasmUrl : file) });
+    sqlJsPromise = isNodeRuntime()
+      ? initSqlJs()
+      : initSqlJs({ locateFile: (file) => (file.endsWith('.wasm') ? wasmUrl : file) });
   }
   return sqlJsPromise;
 }
@@ -22,21 +29,28 @@ export interface SqlJsExecutorOptions {
 /**
  * SQLite Wasm driver for the Web PWA. sql.js keeps the database in memory
  * and every committed write is exported to IndexedDB for offline durability.
- * (PowerSync's OPFS-backed SQLite takes over in Phase 2 sync integration.)
  */
 export class SqlJsExecutor extends QueuedSqliteExecutor {
+  private db: Database;
+  private readonly SQL: SqlJsStatic;
+  private readonly onChange?: (bytes: Uint8Array) => Promise<void> | void;
+
   private constructor(
-    private readonly db: Database,
-    private readonly onChange?: (bytes: Uint8Array) => Promise<void> | void,
+    SQL: SqlJsStatic,
+    db: Database,
+    onChange?: (bytes: Uint8Array) => Promise<void> | void,
   ) {
     super();
+    this.SQL = SQL;
+    this.db = db;
+    this.onChange = onChange;
   }
 
   static async create(options: SqlJsExecutorOptions = {}): Promise<SqlJsExecutor> {
     const SQL = await loadSqlJs();
     const db = options.data ? new SQL.Database(options.data) : new SQL.Database();
     db.exec('PRAGMA foreign_keys = ON;');
-    return new SqlJsExecutor(db, options.onChange);
+    return new SqlJsExecutor(SQL, db, options.onChange);
   }
 
   protected async rawAll(sql: string, params: SqlParam[]): Promise<unknown[][]> {
@@ -65,6 +79,23 @@ export class SqlJsExecutor extends QueuedSqliteExecutor {
 
   protected override async rawExec(sql: string): Promise<void> {
     this.db.exec(sql);
+  }
+
+  protected async rawExportDatabase(): Promise<Uint8Array> {
+    return this.db.export();
+  }
+
+  protected async rawReplaceDatabase(bytes: Uint8Array): Promise<void> {
+    assertSqliteHeader(bytes);
+    const next = new this.SQL.Database(bytes);
+    next.exec('PRAGMA foreign_keys = ON;');
+    const previous = this.db;
+    this.db = next;
+    try {
+      previous.close();
+    } catch {
+      // The replacement is already active; a close failure of the old handle is harmless.
+    }
   }
 
   protected override async afterWrite(): Promise<void> {

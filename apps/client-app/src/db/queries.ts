@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, isNull } from 'drizzle-orm';
 import type {
+  Branch,
   CashShift,
   Route,
   RouteFare,
@@ -12,6 +13,7 @@ import type {
 } from '@urbanti/shared-domain';
 import type { AppDatabase } from './client';
 import {
+  branches,
   cashShifts,
   drivers,
   routes,
@@ -102,6 +104,15 @@ export async function loadTenant(db: AppDatabase, tenantId: string): Promise<Ten
     .where(and(eq(tenants.id, tenantId), isNull(tenants.deletedAt)))
     .limit(1);
   return (rows[0] as Tenant | undefined) ?? null;
+}
+
+export async function listBranches(db: AppDatabase, tenantId: string): Promise<Branch[]> {
+  const rows = await db
+    .select()
+    .from(branches)
+    .where(and(eq(branches.tenantId, tenantId), isNull(branches.deletedAt)))
+    .orderBy(asc(branches.code));
+  return rows as Branch[];
 }
 
 export async function listOperators(db: AppDatabase, tenantId: string): Promise<OperatorSummary[]> {

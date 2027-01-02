@@ -29,6 +29,8 @@ const envSchema = z.object({
   JWT_AUDIENCE: z.string().trim().min(1).max(200).default('urbanti'),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(43_200).default(3600),
   REFRESH_TOKEN_TTL_SECONDS: z.coerce.number().int().min(300).max(7_776_000).default(2_592_000),
+  DB_LOCK_TIMEOUT_MS: z.coerce.number().int().min(50).max(60_000).default(2_000),
+  DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(500).max(120_000).default(10_000),
 });
 
 export interface AppConfig {
@@ -42,6 +44,8 @@ export interface AppConfig {
   jwtAudience: string;
   accessTokenTtlSeconds: number;
   refreshTokenTtlSeconds: number;
+  dbLockTimeoutMs: number;
+  dbStatementTimeoutMs: number;
 }
 
 /**
@@ -62,6 +66,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     JWT_AUDIENCE: env.JWT_AUDIENCE,
     ACCESS_TOKEN_TTL_SECONDS: env.ACCESS_TOKEN_TTL_SECONDS,
     REFRESH_TOKEN_TTL_SECONDS: env.REFRESH_TOKEN_TTL_SECONDS,
+    DB_LOCK_TIMEOUT_MS: env.DB_LOCK_TIMEOUT_MS,
+    DB_STATEMENT_TIMEOUT_MS: env.DB_STATEMENT_TIMEOUT_MS,
   });
 
   if (!parsed.success) {
@@ -82,6 +88,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     JWT_AUDIENCE,
     ACCESS_TOKEN_TTL_SECONDS,
     REFRESH_TOKEN_TTL_SECONDS,
+    DB_LOCK_TIMEOUT_MS,
+    DB_STATEMENT_TIMEOUT_MS,
   } = parsed.data;
 
   if (NODE_ENV === 'production' && !DATABASE_URL) {
@@ -104,5 +112,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     jwtAudience: JWT_AUDIENCE,
     accessTokenTtlSeconds: ACCESS_TOKEN_TTL_SECONDS,
     refreshTokenTtlSeconds: REFRESH_TOKEN_TTL_SECONDS,
+    dbLockTimeoutMs: DB_LOCK_TIMEOUT_MS,
+    dbStatementTimeoutMs: DB_STATEMENT_TIMEOUT_MS,
   };
 }

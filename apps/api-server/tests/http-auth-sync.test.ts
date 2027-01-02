@@ -2,7 +2,10 @@ import { createHash, createHmac } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   AuthenticateWithPinUseCase,
+  DeleteSyncedTicketUseCase,
   IssueRefreshTokenUseCase,
+  ListTicketChangesUseCase,
+  PatchSyncedTicketUseCase,
   ReconcileSyncedPosTicketUseCase,
   RevokeRefreshTokenUseCase,
   RotateRefreshTokenUseCase,
@@ -164,6 +167,7 @@ function makeTicket(overrides: PosTicketOverrides): Ticket {
     id: overrides.id ?? '01900000-0000-7000-8000-000000009801',
     tenantId: overrides.tenantId ?? TENANT_ID,
     tripId: overrides.tripId ?? TRIP_ID,
+    branchId: null,
     saleGroupId: overrides.saleGroupId ?? '01900000-0000-7000-8000-000000009802',
     saleIdempotencyKey: overrides.saleIdempotencyKey ?? 'caja01-sale-0001',
     cashShiftId: null,
@@ -181,6 +185,7 @@ function makeTicket(overrides: PosTicketOverrides): Ticket {
     paymentStatus: 'PAID',
     saleChannel: 'POS_OFFLINE',
     status: 'ACTIVE',
+    conflictFlag: false,
     qrToken: 'URBT1.pos-ticket.seed-signature',
     boardedAt: null,
     terminalId: overrides.terminalId === undefined ? 'CAJA-01' : overrides.terminalId,
@@ -196,6 +201,7 @@ function makeOnlineTicket(): Ticket {
     id: ONLINE_TICKET_ID,
     tenantId: TENANT_ID,
     tripId: TRIP_ID,
+    branchId: null,
     saleGroupId: '01900000-0000-7000-8000-000000009702',
     saleIdempotencyKey: 'online-sale-0001',
     cashShiftId: null,
@@ -213,6 +219,7 @@ function makeOnlineTicket(): Ticket {
     paymentStatus: 'PAID',
     saleChannel: 'WEB_PWA',
     status: 'ACTIVE',
+    conflictFlag: false,
     qrToken: 'URBT1.online.seed-signature',
     boardedAt: null,
     terminalId: null,
@@ -232,6 +239,7 @@ function seedStore(): void {
     rfc: 'TSA010101ABC',
     logoUrl: null,
     primaryColor: '#2563EB',
+    syncEndpointUrl: null,
     activePaymentGateways: ['mercadopago', 'conekta'],
     createdAt: BASE_TS,
     updatedAt: BASE_TS,
@@ -278,6 +286,7 @@ function seedStore(): void {
     ...base,
     id: id as string,
     routeId: ROUTE_ID,
+    branchId: null,
     stopName: stopName as string,
     stopOrder: stopOrder as number,
     estimatedMinutesFromOrigin: estimatedMinutesFromOrigin as number,
@@ -364,6 +373,9 @@ beforeEach(async () => {
       rotateRefreshToken,
       revokeRefreshToken,
       reconcileSyncedTicket,
+      patchSyncedTicket: new PatchSyncedTicketUseCase({ uow, clock, ids }),
+      deleteSyncedTicket: new DeleteSyncedTicketUseCase({ uow, clock, ids }),
+      listTicketChanges: new ListTicketChangesUseCase({ uow }),
     },
   });
 });
@@ -416,6 +428,34 @@ async function dispatcherToken(terminalId = 'CAJA-01'): Promise<string> {
 
 function upload(token: string | undefined, tickets: Ticket[]) {
   return postJson('/api/sync/upload', { tickets }, token);
+}
+
+async function sendJson(
+  method: string,
+  path: string,
+  body?: unknown,
+  token?: string,
+): Promise<{ status: number; headers: Headers; body: unknown }> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (token) headers.authorization = `Bearer ${token}`;
+  const response = await fetch(`${server.baseUrl}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let parsed: unknown = text;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Keep raw text for diagnostics.
+  }
+  return { status: response.status, headers: response.headers, body: parsed };
+}
+
+function decodeJwtPayload(token: string): Record<string, unknown> {
+  const segment = token.split('.')[1] ?? '';
+  return JSON.parse(Buffer.from(segment, 'base64url').toString('utf8')) as Record<string, unknown>;
 }
 
 describe('POST /api/auth/login', () => {
@@ -936,5 +976,302 @@ describe('POST /api/sync/upload', () => {
     );
     expect(unexpectedTenantField.status).toBe(400);
     expect((unexpectedTenantField.body as ProblemBody).code).toBe('VALIDATION_ERROR');
+  });
+});
+
+describe('JWT tenant_id claim for PowerSync', () => {
+  it('issues both tid and tenant_id matching the authenticated tenant', async () => {
+    const issued = await tokenService.issue({
+      userId: DISPATCHER_ID,
+      tenantId: TENANT_ID,
+      role: 'DISPATCHER',
+      terminalId: 'CAJA-01',
+    });
+    const payload = decodeJwtPayload(issued.token);
+    expect(payload.tid).toBe(TENANT_ID);
+    expect(payload.tenant_id).toBe(TENANT_ID);
+    const claims = await tokenService.verify(issued.token);
+    expect(claims.tenantId).toBe(TENANT_ID);
+  });
+
+  it('rejects a signed token whose tenant_id claim does not match tid', async () => {
+    const { SignJWT } = await import('jose');
+    const forged = await new SignJWT({
+      tid: TENANT_ID,
+      tenant_id: OTHER_TENANT_ID,
+      role: 'DISPATCHER',
+      terminalId: 'CAJA-01',
+    })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setSubject(DISPATCHER_ID)
+      .setJti('01900000-0000-7000-8000-000000009999')
+      .setIssuer('urbanti-api')
+      .setAudience('urbanti')
+      .setIssuedAt(Math.floor(current.getTime() / 1000))
+      .setExpirationTime(Math.floor(current.getTime() / 1000) + 600)
+      .sign(new TextEncoder().encode(JWT_SECRET));
+
+    await expect(tokenService.verify(forged)).rejects.toThrow();
+    const response = await upload(forged, [makeTicket({})]);
+    expect(response.status).toBe(401);
+    expect((response.body as ProblemBody).code).toBe('AUTH_TOKEN_INVALID');
+  });
+});
+
+describe('PUT/PATCH/DELETE /api/sync/tickets and GET /api/sync/changes', () => {
+  interface MutationItemResult {
+    index: number;
+    ticketId: string;
+    replayed: boolean;
+    status: string;
+    boardedAt: string | null;
+    deletedAt: string | null;
+    updatedAt: string;
+  }
+  interface MutationsBody {
+    results: MutationItemResult[];
+    summary: { received: number; applied: number; replayed: number };
+  }
+  interface ChangesBody {
+    tickets: Ticket[];
+    nextCursor: { updatedAt: string; id: string } | null;
+    hasMore: boolean;
+  }
+
+  function patchBody(ticketId: string, baseUpdatedAt: string, boardedAt = '2030-01-15T10:05:00.000Z') {
+    return { mutations: [{ ticketId, baseUpdatedAt, boardedAt }] };
+  }
+
+  it('accepts PUT /tickets as an alias of upload', async () => {
+    const token = await dispatcherToken();
+    const ticket = makeTicket({
+      id: '01900000-0000-7000-8000-000000009831',
+      saleIdempotencyKey: 'caja01-sale-0031',
+      folio: 'CAJA-01-FAC-000031',
+      seatNumber: 5,
+    });
+    const response = await sendJson('PUT', '/api/sync/tickets', { tickets: [ticket] }, token);
+    expect(response.status).toBe(200);
+    const body = response.body as SyncBody & { results: Array<{ updatedAt: string }> };
+    expect(body.summary).toEqual({ received: 1, applied: 1, replayed: 0 });
+    expect(body.results[0]).toMatchObject({ ticketId: ticket.id, seatNumber: 5, updatedAt: BASE_TS });
+  });
+
+  it('boards a ticket with PATCH, replays idempotently and rejects stale versions with 409', async () => {
+    const token = await dispatcherToken('CAJA-01');
+    const ticket = makeTicket({
+      id: '01900000-0000-7000-8000-000000009832',
+      saleIdempotencyKey: 'caja01-sale-0032',
+      folio: 'CAJA-01-FAC-000032',
+      seatNumber: 6,
+    });
+    expect((await upload(token, [ticket])).status).toBe(200);
+
+    const boarded = await sendJson(
+      'PATCH',
+      '/api/sync/tickets',
+      patchBody(ticket.id, BASE_TS),
+      token,
+    );
+    expect(boarded.status).toBe(200);
+    const body = boarded.body as MutationsBody;
+    expect(body.summary).toEqual({ received: 1, applied: 1, replayed: 0 });
+    expect(body.results[0]).toMatchObject({
+      ticketId: ticket.id,
+      replayed: false,
+      status: 'BOARDED',
+      boardedAt: '2030-01-15T10:05:00.000Z',
+      updatedAt: '2030-01-15T10:00:00.001Z',
+    });
+
+    const replay = await sendJson(
+      'PATCH',
+      '/api/sync/tickets',
+      patchBody(ticket.id, BASE_TS),
+      token,
+    );
+    expect(replay.status).toBe(200);
+    expect((replay.body as MutationsBody).summary).toEqual({ received: 1, applied: 0, replayed: 1 });
+    expect((replay.body as MutationsBody).results[0]?.status).toBe('BOARDED');
+
+    const conflict = await sendJson(
+      'PATCH',
+      '/api/sync/tickets',
+      patchBody(ONLINE_TICKET_ID, BASE_TS),
+      token,
+    );
+    expect(conflict.status).toBe(403);
+    expect((conflict.body as ProblemBody).code).toBe('SYNC_TERMINAL_MISMATCH');
+
+    const otherTicket = makeTicket({
+      id: '01900000-0000-7000-8000-000000009833',
+      saleIdempotencyKey: 'caja01-sale-0033',
+      folio: 'CAJA-01-FAC-000033',
+      seatNumber: 7,
+    });
+    expect((await upload(token, [otherTicket])).status).toBe(200);
+    const stale = await sendJson(
+      'PATCH',
+      '/api/sync/tickets',
+      patchBody(otherTicket.id, '2030-01-15T09:59:59.000Z'),
+      token,
+    );
+    expect(stale.status).toBe(409);
+    expect((stale.body as ProblemBody).code).toBe('SYNC_VERSION_CONFLICT');
+
+    expect(store.auditLogs.filter((entry) => entry.action === 'sync.ticket_boarded')).toHaveLength(1);
+  });
+
+  it('soft-deletes with DELETE as CANCELLED tombstone and forbids mutating cancelled tickets', async () => {
+    const token = await dispatcherToken('CAJA-01');
+    const ticket = makeTicket({
+      id: '01900000-0000-7000-8000-000000009834',
+      saleIdempotencyKey: 'caja01-sale-0034',
+      folio: 'CAJA-01-FAC-000034',
+      seatNumber: 8,
+    });
+    expect((await upload(token, [ticket])).status).toBe(200);
+
+    const deleted = await sendJson(
+      'DELETE',
+      '/api/sync/tickets',
+      { mutations: [{ ticketId: ticket.id, baseUpdatedAt: BASE_TS }] },
+      token,
+    );
+    expect(deleted.status).toBe(200);
+    const body = deleted.body as MutationsBody;
+    expect(body.results[0]).toMatchObject({
+      ticketId: ticket.id,
+      replayed: false,
+      status: 'CANCELLED',
+      deletedAt: '2030-01-15T10:00:00.001Z',
+    });
+    const stored = store.tickets.find((row) => row.id === ticket.id);
+    expect(stored).toMatchObject({ status: 'CANCELLED', deletedAt: '2030-01-15T10:00:00.001Z' });
+
+    const replay = await sendJson(
+      'DELETE',
+      '/api/sync/tickets',
+      { mutations: [{ ticketId: ticket.id, baseUpdatedAt: BASE_TS }] },
+      token,
+    );
+    expect(replay.status).toBe(200);
+    expect((replay.body as MutationsBody).summary.replayed).toBe(1);
+
+    const patchCancelled = await sendJson(
+      'PATCH',
+      '/api/sync/tickets',
+      patchBody(ticket.id, BASE_TS),
+      token,
+    );
+    expect(patchCancelled.status).toBe(409);
+    expect((patchCancelled.body as ProblemBody).code).toBe('TICKET_CANCELLED');
+
+    const boardedTicket = makeTicket({
+      id: '01900000-0000-7000-8000-000000009835',
+      saleIdempotencyKey: 'caja01-sale-0035',
+      folio: 'CAJA-01-FAC-000035',
+      seatNumber: 9,
+    });
+    expect((await upload(token, [boardedTicket])).status).toBe(200);
+    expect(
+      (await sendJson('PATCH', '/api/sync/tickets', patchBody(boardedTicket.id, BASE_TS), token)).status,
+    ).toBe(200);
+    const deleteBoarded = await sendJson(
+      'DELETE',
+      '/api/sync/tickets',
+      { mutations: [{ ticketId: boardedTicket.id, baseUpdatedAt: '2030-01-15T10:00:00.001Z' }] },
+      token,
+    );
+    expect(deleteBoarded.status).toBe(409);
+    expect((deleteBoarded.body as ProblemBody).code).toBe('TICKET_ALREADY_BOARDED');
+    expect(store.auditLogs.filter((entry) => entry.action === 'sync.ticket_cancelled')).toHaveLength(1);
+  });
+
+  it('rejects mutations from a different terminal with 403 SYNC_TERMINAL_MISMATCH', async () => {
+    const caja01 = await dispatcherToken('CAJA-01');
+    const ticket = makeTicket({
+      id: '01900000-0000-7000-8000-000000009836',
+      saleIdempotencyKey: 'caja01-sale-0036',
+      folio: 'CAJA-01-FAC-000036',
+      seatNumber: 10,
+    });
+    expect((await upload(caja01, [ticket])).status).toBe(200);
+
+    const caja02 = await dispatcherToken('CAJA-02');
+    const response = await sendJson('PATCH', '/api/sync/tickets', patchBody(ticket.id, BASE_TS), caja02);
+    expect(response.status).toBe(403);
+    expect((response.body as ProblemBody).code).toBe('SYNC_TERMINAL_MISMATCH');
+  });
+
+  it('paginates tenant ticket changes with a keyset cursor and includes tombstones', async () => {
+    const token = await dispatcherToken('CAJA-01');
+    const ticket = makeTicket({
+      id: '01900000-0000-7000-8000-000000009837',
+      saleIdempotencyKey: 'caja01-sale-0037',
+      folio: 'CAJA-01-FAC-000037',
+      seatNumber: 11,
+    });
+    expect((await upload(token, [ticket])).status).toBe(200);
+
+    const first = await sendJson('GET', '/api/sync/changes?limit=1', undefined, token);
+    expect(first.status).toBe(200);
+    const firstPage = first.body as ChangesBody;
+    expect(firstPage.tickets).toHaveLength(1);
+    expect(firstPage.tickets[0]?.id).toBe(ONLINE_TICKET_ID);
+    expect(firstPage.hasMore).toBe(true);
+    expect(firstPage.nextCursor).toEqual({ updatedAt: BASE_TS, id: ONLINE_TICKET_ID });
+
+    const cursorQuery = new URLSearchParams({
+      since: firstPage.nextCursor!.updatedAt,
+      sinceId: firstPage.nextCursor!.id,
+      limit: '10',
+    });
+    const second = await sendJson('GET', `/api/sync/changes?${cursorQuery.toString()}`, undefined, token);
+    expect(second.status).toBe(200);
+    const secondPage = second.body as ChangesBody;
+    expect(secondPage.tickets.map((row) => row.id)).toEqual([ticket.id]);
+    expect(secondPage.hasMore).toBe(false);
+    expect(secondPage.nextCursor).toEqual({ updatedAt: BASE_TS, id: ticket.id });
+
+    // After boarding/cancelling, the tombstone and updated row are returned after the cursor.
+    const deleted = await sendJson(
+      'DELETE',
+      '/api/sync/tickets',
+      { mutations: [{ ticketId: ticket.id, baseUpdatedAt: BASE_TS }] },
+      token,
+    );
+    expect(deleted.status).toBe(200);
+    const afterCursor = new URLSearchParams({
+      since: secondPage.nextCursor!.updatedAt,
+      sinceId: secondPage.nextCursor!.id,
+    });
+    const third = await sendJson('GET', `/api/sync/changes?${afterCursor.toString()}`, undefined, token);
+    expect(third.status).toBe(200);
+    const thirdPage = third.body as ChangesBody;
+    expect(thirdPage.tickets).toHaveLength(1);
+    expect(thirdPage.tickets[0]).toMatchObject({
+      id: ticket.id,
+      status: 'CANCELLED',
+      deletedAt: '2030-01-15T10:00:00.001Z',
+    });
+
+    const withoutToken = await sendJson('GET', '/api/sync/changes');
+    expect(withoutToken.status).toBe(401);
+    const invalidCursor = await sendJson('GET', '/api/sync/changes?since=2050-01-01', undefined, token);
+    expect(invalidCursor.status).toBe(400);
+    expect((invalidCursor.body as ProblemBody).code).toBe('VALIDATION_ERROR');
+  });
+
+  it('restricts read-only roles from mutating tickets', async () => {
+    const driverToken = await tokenService.issue({
+      userId: DRIVER_USER_ID,
+      tenantId: TENANT_ID,
+      role: 'DRIVER',
+      terminalId: 'CAJA-01',
+    });
+    const response = await sendJson('GET', '/api/sync/changes', undefined, driverToken.token);
+    expect(response.status).toBe(403);
+    expect((response.body as ProblemBody).code).toBe('FORBIDDEN_ROLE');
   });
 });

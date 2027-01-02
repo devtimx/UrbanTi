@@ -1,7 +1,10 @@
 import { Pool } from 'pg';
 import {
   AuthenticateWithPinUseCase,
+  DeleteSyncedTicketUseCase,
   IssueRefreshTokenUseCase,
+  ListTicketChangesUseCase,
+  PatchSyncedTicketUseCase,
   ReconcileSyncedPosTicketUseCase,
   RevokeRefreshTokenUseCase,
   RotateRefreshTokenUseCase,
@@ -46,7 +49,10 @@ async function main(): Promise<void> {
     const clock: Clock = { now: () => new Date() };
     const ids: IdGenerator = createUuidV7Generator();
     const db = createPostgresClient(currentPool);
-    const uow = createPostgresUnitOfWork(db);
+    const uow = createPostgresUnitOfWork(db, {
+      lockTimeoutMs: config.dbLockTimeoutMs,
+      statementTimeoutMs: config.dbStatementTimeoutMs,
+    });
     const tokenService = createAccessTokenService({
       secret: config.jwtSecret,
       issuer: config.jwtIssuer,
@@ -80,6 +86,9 @@ async function main(): Promise<void> {
         ids,
         qrSigner: createNodeQrTokenSigner(config.qrSigningSecret),
       }),
+      patchSyncedTicket: new PatchSyncedTicketUseCase({ uow, clock, ids }),
+      deleteSyncedTicket: new DeleteSyncedTicketUseCase({ uow, clock, ids }),
+      listTicketChanges: new ListTicketChangesUseCase({ uow }),
     };
   }
 

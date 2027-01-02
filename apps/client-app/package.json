@@ -17,6 +17,8 @@
     "@tanstack/react-query": "^5.109.0",
     "@tanstack/react-router": "^1.172.1",
     "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-fs": "^2.8.0",
     "@tauri-apps/plugin-sql": "^2.7.0",
     "@urbanti/shared-domain": "*",
     "class-variance-authority": "^0.7.1",

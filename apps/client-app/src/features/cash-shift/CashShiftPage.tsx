@@ -20,6 +20,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { DEFAULT_TENANT_ID } from '@/app/container';
 import { useServices } from '@/app/services-context';
+import { runAutoBackupAfterShiftClose } from '@/backup/auto-backup';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -79,6 +80,7 @@ export function CashShiftPage() {
   const [notes, setNotes] = useState('');
   const [closeError, setCloseError] = useState<string | null>(null);
   const [printMessage, setPrintMessage] = useState<string | null>(null);
+  const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [lastClosedId, setLastClosedId] = useState<string | null>(null);
 
   const openShiftQuery = useQuery({
@@ -155,6 +157,7 @@ export function CashShiftPage() {
       setCloseError(null);
       setDeclaredTouched(false);
       setNotes('');
+      setBackupMessage(null);
       setLastClosedId(closedReport.shift.id);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['openShift'] }),
@@ -162,6 +165,23 @@ export function CashShiftPage() {
         queryClient.invalidateQueries({ queryKey: ['shiftReport'] }),
         queryClient.invalidateQueries({ queryKey: ['tripBoard'] }),
       ]);
+      // Deterministic Z-close backup: saved to local/USB/external storage; never blocks the close.
+      const outcome = await runAutoBackupAfterShiftClose({
+        backupService: services.backup,
+        platform: services.backupPlatform,
+        markCashShiftBackup: services.markCashShiftBackup,
+        tenantId,
+        shiftId: closedReport.shift.id,
+        userId: operatorUserId,
+      });
+      if (outcome.saved) {
+        setBackupMessage(`Respaldo automático del corte Z guardado como ${outcome.fileName}.`);
+      } else if (outcome.cancelled) {
+        setBackupMessage('Respaldo automático del corte Z cancelado. Puedes exportarlo desde la sección Respaldos.');
+      } else {
+        setBackupMessage(`Aviso de respaldo: ${outcome.error ?? 'no se pudo generar el respaldo automático del corte Z.'}`);
+      }
+      await queryClient.invalidateQueries({ queryKey: ['shifts'] });
     },
     onError: (cause) => setCloseError(describeError(cause)),
   });
@@ -396,6 +416,11 @@ export function CashShiftPage() {
                   {printMessage ? (
                     <p role="status" className="rounded-lg bg-muted px-3 py-2 text-xs font-medium text-muted-foreground">
                       {printMessage}
+                    </p>
+                  ) : null}
+                  {backupMessage ? (
+                    <p role="status" className="rounded-lg bg-muted px-3 py-2 text-xs font-medium text-muted-foreground">
+                      {backupMessage}
                     </p>
                   ) : null}
                 </CardHeader>

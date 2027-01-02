@@ -19,3 +19,4 @@ export * from './use-cases/sell-ticket';
 export * from './use-cases/cash-shift';
 export * from './use-cases/dispatch-trip';
 export * from './use-cases/sync-conflict';
+export * from './use-cases/sync-mutations';

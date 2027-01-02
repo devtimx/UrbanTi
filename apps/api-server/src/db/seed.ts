@@ -6,6 +6,7 @@ import {
   createSprinter19Layout,
   createUrvan15Layout,
   issueTicketQrToken,
+  type Branch,
   type RouteFare,
   type RouteStop,
   type SeatLayout,
@@ -13,6 +14,7 @@ import {
 import { createNodeQrTokenSigner } from '../infra/qr-token';
 import { createPostgresClient, type PostgresDatabase } from './client';
 import {
+  branches,
   drivers,
   routeFares,
   routeStops,
@@ -42,6 +44,15 @@ export const PG_SEED_STOP_IDS = {
   s3: '01900000-0000-7000-8000-000000000404',
   f0: '01900000-0000-7000-8000-000000000411',
   f1: '01900000-0000-7000-8000-000000000412',
+} as const;
+
+/** Five seeded branches (SUC-01..SUC-05), shared with the local seed for replication. */
+export const PG_SEED_BRANCH_IDS = {
+  s0: '01900000-0000-7000-8000-000000000801',
+  s1: '01900000-0000-7000-8000-000000000802',
+  s2: '01900000-0000-7000-8000-000000000803',
+  s3: '01900000-0000-7000-8000-000000000804',
+  f0: '01900000-0000-7000-8000-000000000805',
 } as const;
 
 export const PG_SEED_TRIP_FIXED_AM_ID = '01900000-0000-7000-8000-000000000501';
@@ -132,6 +143,7 @@ export async function seedPostgresDatabase(
     ...fixedStops.map((stop) => ({
       ...base(PG_SEED_STOP_IDS[stop.key]),
       routeId: PG_SEED_ROUTE_FIXED_ID,
+      branchId: null,
       stopName: stop.name,
       stopOrder: stop.order,
       estimatedMinutesFromOrigin: stop.minutes,
@@ -139,10 +151,71 @@ export async function seedPostgresDatabase(
     ...fillStops.map((stop) => ({
       ...base(PG_SEED_STOP_IDS[stop.key]),
       routeId: PG_SEED_ROUTE_FILL_ID,
+      branchId: null,
       stopName: stop.name,
       stopOrder: stop.order,
       estimatedMinutesFromOrigin: stop.minutes,
     })),
+  ];
+
+  const branchRows: Branch[] = [
+    {
+      ...base(PG_SEED_BRANCH_IDS.s0),
+      code: 'SUC-01',
+      name: 'Terminal Matriz Morelia',
+      routeStopId: PG_SEED_STOP_IDS.s0,
+      address: 'Morelia, Michoacan',
+      isMainHub: true,
+      lastSeenAt: null,
+      isActive: true,
+    },
+    {
+      ...base(PG_SEED_BRANCH_IDS.s1),
+      code: 'SUC-02',
+      name: 'Sucursal Cointzio',
+      routeStopId: PG_SEED_STOP_IDS.s1,
+      address: 'Cointzio, Michoacan',
+      isMainHub: false,
+      lastSeenAt: null,
+      isActive: true,
+    },
+    {
+      ...base(PG_SEED_BRANCH_IDS.s2),
+      code: 'SUC-03',
+      name: 'Sucursal Tiripetio',
+      routeStopId: PG_SEED_STOP_IDS.s2,
+      address: 'Tiripetio, Michoacan',
+      isMainHub: false,
+      lastSeenAt: null,
+      isActive: true,
+    },
+    {
+      ...base(PG_SEED_BRANCH_IDS.s3),
+      code: 'SUC-04',
+      name: 'Sucursal Patzcuaro',
+      routeStopId: PG_SEED_STOP_IDS.s3,
+      address: 'Patzcuaro, Michoacan',
+      isMainHub: false,
+      lastSeenAt: null,
+      isActive: true,
+    },
+    {
+      ...base(PG_SEED_BRANCH_IDS.f0),
+      code: 'SUC-05',
+      name: 'Sucursal Quiroga',
+      routeStopId: PG_SEED_STOP_IDS.f0,
+      address: 'Quiroga, Michoacan',
+      isMainHub: false,
+      lastSeenAt: null,
+      isActive: true,
+    },
+  ];
+  const stopBranchLinks: Array<[string, string]> = [
+    [PG_SEED_STOP_IDS.s0, PG_SEED_BRANCH_IDS.s0],
+    [PG_SEED_STOP_IDS.s1, PG_SEED_BRANCH_IDS.s1],
+    [PG_SEED_STOP_IDS.s2, PG_SEED_BRANCH_IDS.s2],
+    [PG_SEED_STOP_IDS.s3, PG_SEED_BRANCH_IDS.s3],
+    [PG_SEED_STOP_IDS.f0, PG_SEED_BRANCH_IDS.f0],
   ];
 
   const fixedMatrix: Array<[number, number, number]> = [
@@ -217,6 +290,7 @@ export async function seedPostgresDatabase(
       rfc: 'TSA010101ABC',
       logoUrl: null,
       primaryColor: '#2563EB',
+      syncEndpointUrl: null,
       activePaymentGateways: ['mercadopago', 'conekta'],
       createdAt: ts,
       updatedAt: ts,
@@ -283,6 +357,13 @@ export async function seedPostgresDatabase(
     ]);
 
     await tx.insert(routeStops).values(stopRows);
+    await tx.insert(branches).values(branchRows);
+    for (const [stopId, branchId] of stopBranchLinks) {
+      await tx
+        .update(routeStops)
+        .set({ branchId })
+        .where(eq(routeStops.id, stopId));
+    }
     await tx.insert(routeFares).values(fareRows);
 
     await tx.insert(vehicles).values([
@@ -371,6 +452,7 @@ export async function seedPostgresDatabase(
       id: PG_SEED_ONLINE_TICKET_ID,
       tenantId: PG_SEED_TENANT_ID,
       tripId: PG_SEED_TRIP_FIXED_AM_ID,
+      branchId: null,
       saleGroupId: '01900000-0000-7000-8000-000000000702',
       saleIdempotencyKey: 'seed-online-sale-0001',
       cashShiftId: null,
@@ -388,6 +470,7 @@ export async function seedPostgresDatabase(
       paymentStatus: 'PAID',
       saleChannel: 'WEB_PWA',
       status: 'ACTIVE',
+      conflictFlag: false,
       qrToken: onlineQrToken,
       boardedAt: null,
       terminalId: null,

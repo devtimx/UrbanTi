@@ -1,7 +1,10 @@
 import express, { type Express } from 'express';
 import type {
   AuthenticateWithPinUseCase,
+  DeleteSyncedTicketUseCase,
   IssueRefreshTokenUseCase,
+  ListTicketChangesUseCase,
+  PatchSyncedTicketUseCase,
   ReconcileSyncedPosTicketUseCase,
   RevokeRefreshTokenUseCase,
   RotateRefreshTokenUseCase,
@@ -36,6 +39,9 @@ export interface ApiServices {
   rotateRefreshToken: Pick<RotateRefreshTokenUseCase, 'execute'>;
   revokeRefreshToken: Pick<RevokeRefreshTokenUseCase, 'execute'>;
   reconcileSyncedTicket: Pick<ReconcileSyncedPosTicketUseCase, 'execute'>;
+  patchSyncedTicket: Pick<PatchSyncedTicketUseCase, 'execute'>;
+  deleteSyncedTicket: Pick<DeleteSyncedTicketUseCase, 'execute'>;
+  listTicketChanges: Pick<ListTicketChangesUseCase, 'execute'>;
 }
 
 export interface AppDependencies {
@@ -121,6 +127,9 @@ export function createApp(deps: AppDependencies = {}): Express {
       createSyncRouter({
         tokenService: deps.services.tokenService,
         reconcileSyncedTicket: deps.services.reconcileSyncedTicket,
+        patchSyncedTicket: deps.services.patchSyncedTicket,
+        deleteSyncedTicket: deps.services.deleteSyncedTicket,
+        listTicketChanges: deps.services.listTicketChanges,
       }),
     );
   }
