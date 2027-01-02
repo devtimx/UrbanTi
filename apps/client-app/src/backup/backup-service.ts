@@ -16,7 +16,12 @@ import {
   type BackupMetadata,
   type BackupSource,
 } from './backup-format';
-import { resolveRestorePointStore, type RestorePointEntry, type RestorePointStore } from './restore-point-store';
+import {
+  pruneRestorePoints,
+  resolveRestorePointStore,
+  type RestorePointEntry,
+  type RestorePointStore,
+} from './restore-point-store';
 import { validateBackupDatabase } from './sqlite-validator';
 
 export interface BackupServiceDeps {
@@ -34,6 +39,8 @@ export interface BackupServiceDeps {
 export interface CreateBackupOptions {
   source?: BackupSource;
   actorUserId?: string | null;
+  /** Optional passphrase; encrypts the SQLite payload with AES-256-GCM (PBKDF2-SHA256). */
+  passphrase?: string | null;
 }
 
 export interface CreatedBackup {
@@ -48,6 +55,8 @@ export interface RestoreBackupInput {
   ownerPin: string;
   fileName?: string | null;
   terminalId?: string;
+  /** Passphrase required only when the archive is encrypted. */
+  passphrase?: string | null;
 }
 
 export interface RestoreBackupResult {
@@ -100,8 +109,20 @@ export class BackupService {
       if (!tenant) {
         throw new BackupError('TENANT_NOT_FOUND', 'No se encontró la empresa configurada en esta terminal.');
       }
-      const branch = await repos.branches.findByCode(this.tenantId, this.terminalId);
-      return { tenant, branch };
+      const exactBranch = await repos.branches.findByCode(this.tenantId, this.terminalId);
+      let branch = exactBranch;
+      let branchResolution: 'TERMINAL' | 'MAIN_HUB_FALLBACK' | 'UNASSIGNED' = exactBranch ? 'TERMINAL' : 'UNASSIGNED';
+      if (!exactBranch) {
+        // Legacy/default terminals such as `CAJA-01` do not match a branch code;
+        // attribute the backup to the active main hub so the file is not orphaned.
+        const branches = await repos.branches.listByTenant(this.tenantId);
+        const mainHub = branches.find((item) => item.isMainHub && item.isActive) ?? branches.find((item) => item.isMainHub);
+        if (mainHub) {
+          branch = mainHub;
+          branchResolution = 'MAIN_HUB_FALLBACK';
+        }
+      }
+      return { tenant, exactBranch, branch, branchResolution };
     });
 
     const migrationIds = await this.readAppliedMigrationIds();
@@ -113,23 +134,29 @@ export class BackupService {
     }
     const databaseBytes = await this.executor.exportDatabase();
     const createdAt = this.clock.now().toISOString();
-    const { archive, metadata } = await encodeBackupArchive({
-      metadata: {
-        tenantId: this.tenantId,
-        branchId: context.branch?.id ?? null,
-        branchCode: context.branch?.code ?? null,
-        branchName: context.branch?.name ?? null,
-        terminalId: this.terminalId,
-        createdAt,
-        source,
-        migrationIds,
-        schemaVersion: BACKUP_SCHEMA_VERSION,
+    const { archive, metadata } = await encodeBackupArchive(
+      {
+        metadata: {
+          tenantId: this.tenantId,
+          branchId: context.branch?.id ?? null,
+          branchCode: context.branch?.code ?? null,
+          branchName: context.branch?.name ?? null,
+          branchResolution: context.branchResolution,
+          terminalId: this.terminalId,
+          createdAt,
+          source,
+          migrationIds,
+          schemaVersion: BACKUP_SCHEMA_VERSION,
+        },
+        databaseBytes,
       },
-      databaseBytes,
-    });
+      { passphrase: options.passphrase },
+    );
+    // Legacy terminals keep their terminal label in the portable file name even
+    // when metadata is attributed to the main hub fallback.
     const fileName = suggestedBackupFileName({
-      branchCode: metadata.branchCode,
-      branchName: metadata.branchName,
+      branchCode: context.exactBranch?.code ?? null,
+      branchName: context.exactBranch?.name ?? null,
       terminalId: metadata.terminalId,
       createdAt: metadata.createdAt,
       source: metadata.source,
@@ -138,7 +165,9 @@ export class BackupService {
   }
 
   async restoreBackup(input: RestoreBackupInput): Promise<RestoreBackupResult> {
-    const { metadata, databaseBytes } = await parseBackupArchive(input.archiveBytes);
+    const { metadata, databaseBytes } = await parseBackupArchive(input.archiveBytes, {
+      passphrase: input.passphrase,
+    });
 
     if (metadata.tenantId !== this.tenantId) {
       throw new BackupError(
@@ -194,6 +223,12 @@ export class BackupService {
         'No se pudo guardar el punto de restauración previo; la base local no fue modificada.',
       );
     }
+    try {
+      // Retention is hygiene after a successful restore point save; never fail the restore here.
+      await pruneRestorePoints(this.restorePointStore, this.tenantId);
+    } catch {
+      // Keep the newly saved restore point even if pruning older points fails.
+    }
 
     try {
       await this.executor.replaceDatabase(databaseBytes);
@@ -206,6 +241,7 @@ export class BackupService {
     } catch {
       // Roll back to the pre-restore point if upgrading the restored schema fails.
       try {
+        // PRE_RESTORE backups are always created unencrypted for internal rollback.
         const previousParsed = await parseBackupArchive(previousBackup.archive);
         await this.executor.replaceDatabase(previousParsed.databaseBytes);
         await runSqliteMigrations(this.executor);

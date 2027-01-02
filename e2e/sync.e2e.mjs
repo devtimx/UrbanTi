@@ -1055,6 +1055,98 @@ async function main() {
       .sort((a, b) => a - b);
     assert.deepEqual(scenarioSeatsOnTrip, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
+    // --- POS-POS con marcas de tiempo distintas: gana el mas antiguo y el nuevo se reasigna ---
+    const olderPosAt = new Date(Date.now() - 60_000).toISOString();
+    const newerPosAt = new Date().toISOString();
+    const olderPosTicket = {
+      ...makePosTicket({
+        id: '01900000-0000-7000-8000-000000006001',
+        saleGroupId: '01900000-0000-7000-8000-000000006101',
+        saleIdempotencyKey: 'e2e-pospos-sale-older',
+        folio: 'SUC-03-FAC-PP01',
+        seatNumber: 11,
+        terminalId: 'SUC-03',
+        createdAt: olderPosAt,
+      }),
+      tripId: TRIP_TOMORROW_ID,
+      branchId: BRANCH_IDS[2],
+      originStopId: STOP_S0,
+      destinationStopId: STOP_S3,
+    };
+    const uploadOlderPos = await requestJson(
+      'PUT',
+      `${API_URL}/api/sync/tickets`,
+      { tickets: [olderPosTicket] },
+      branchTokens[2],
+    );
+    assert.equal(uploadOlderPos.status, 200, JSON.stringify(uploadOlderPos.body));
+    assert.equal(uploadOlderPos.body.results[0].seatNumber, 11);
+
+    const newerPosTicket = {
+      ...makePosTicket({
+        id: '01900000-0000-7000-8000-000000006002',
+        saleGroupId: '01900000-0000-7000-8000-000000006102',
+        saleIdempotencyKey: 'e2e-pospos-sale-newer',
+        folio: 'SUC-04-FAC-PP02',
+        seatNumber: 11,
+        terminalId: 'SUC-04',
+        createdAt: newerPosAt,
+      }),
+      tripId: TRIP_TOMORROW_ID,
+      branchId: BRANCH_IDS[3],
+      originStopId: STOP_S0,
+      destinationStopId: STOP_S3,
+    };
+    const uploadNewerPos = await requestJson(
+      'PUT',
+      `${API_URL}/api/sync/tickets`,
+      { tickets: [newerPosTicket] },
+      branchTokens[3],
+    );
+    assert.equal(uploadNewerPos.status, 200, JSON.stringify(uploadNewerPos.body));
+    assert.equal(uploadNewerPos.body.results[0].seatNumber, 12, 'el POS mas nuevo debe reasignarse');
+    assert.deepEqual(uploadNewerPos.body.results[0].resolutions, [
+      {
+        ticketId: newerPosTicket.id,
+        resolution: 'REASSIGNED',
+        previousSeatNumber: 11,
+        newSeatNumber: 12,
+        creditCents: 0,
+      },
+    ]);
+
+    const posPosRows = await pool.query(
+      `SELECT id, seat_number, conflict_flag, qr_token
+         FROM tickets
+        WHERE tenant_id = $1 AND id = ANY($2::text[])
+        ORDER BY id`,
+      [TENANT_ID, [olderPosTicket.id, newerPosTicket.id]],
+    );
+    assert.equal(posPosRows.rows.length, 2);
+    const olderPosRow = posPosRows.rows.find((row) => row.id === olderPosTicket.id);
+    const newerPosRow = posPosRows.rows.find((row) => row.id === newerPosTicket.id);
+    assert.ok(olderPosRow && newerPosRow);
+    assert.equal(olderPosRow.seat_number, 11);
+    assert.equal(olderPosRow.conflict_flag, true);
+    assert.equal(newerPosRow.seat_number, 12);
+    assert.equal(newerPosRow.conflict_flag, true);
+    const reassignedQr = JSON.parse(Buffer.from(newerPosRow.qr_token.split('.')[1], 'base64url').toString('utf8'));
+    assert.equal(reassignedQr.sn, 12, 'el QR reemitido del POS reasignado debe apuntar al asiento 12');
+    assert.equal(reassignedQr.tk, newerPosTicket.id);
+
+    const posPosAudit = await pool.query(
+      `SELECT action, entity_id, metadata_json
+         FROM audit_logs
+        WHERE tenant_id = $1 AND action = 'sync.conflict_reassigned' AND entity_id = $2`,
+      [TENANT_ID, newerPosTicket.id],
+    );
+    assert.ok(posPosAudit.rows.length >= 1, 'debe auditar la reasignacion del POS mas nuevo');
+    const posPosMeta = JSON.parse(posPosAudit.rows[0].metadata_json);
+    assert.equal(posPosMeta.conflictingTicketId, olderPosTicket.id);
+    assert.equal(posPosMeta.previousSeatNumber, 11);
+    assert.equal(posPosMeta.newSeatNumber, 12);
+    console.log('[e2e] conflicto POS-POS determinista verificado: gana el mas antiguo y el nuevo se reasigna');
+
     console.log(
       '[e2e] escenario multi-sucursal verificado: 5 sucursales, 10 boletos, 7 bloqueados y 8 disponibles en s2->s3',
     );

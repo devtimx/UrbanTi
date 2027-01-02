@@ -3,8 +3,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Download, History, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { useServices } from '@/app/services-context';
-import { parseBackupArchive, type BackupMetadata } from '@/backup/backup-format';
+import {
+  BackupError,
+  parseBackupArchive,
+  type BackupMetadata,
+} from '@/backup/backup-format';
 import { describeBackupFailure } from '@/backup/auto-backup';
+import type { OpenedArchive } from '@/backup/platform-backup';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -56,6 +61,9 @@ export function BackupPage() {
   const [busy, setBusy] = useState<'backup' | 'open' | 'restore' | null>(null);
   const [message, setMessage] = useState<FeedbackMessage | null>(null);
   const [pendingRestore, setPendingRestore] = useState<PendingRestore | null>(null);
+  const [pickedArchive, setPickedArchive] = useState<OpenedArchive | null>(null);
+  const [backupPassphrase, setBackupPassphrase] = useState('');
+  const [restorePassphrase, setRestorePassphrase] = useState('');
   const [ownerPin, setOwnerPin] = useState('');
   const [restoreError, setRestoreError] = useState<string | null>(null);
 
@@ -71,9 +79,11 @@ export function BackupPage() {
     setBusy('backup');
     setMessage(null);
     try {
+      const passphrase = backupPassphrase.trim();
       const created = await services.backup.createBackup({
         source: 'MANUAL',
         actorUserId: session.userId,
+        passphrase: passphrase.length > 0 ? passphrase : undefined,
       });
       const saved = await services.backupPlatform.saveArchive({
         fileName: created.fileName,
@@ -83,9 +93,10 @@ export function BackupPage() {
         setMessage({ kind: 'warning', text: 'Respaldo cancelado; no se escribió ningún archivo.' });
         return;
       }
+      setBackupPassphrase('');
       setMessage({
         kind: 'success',
-        text: `Respaldo guardado como ${saved.fileName} (${formatBytes(created.metadata.databaseBytes)} · SHA-256 ${created.metadata.databaseSha256.slice(0, 16)}…).`,
+        text: `Respaldo guardado como ${saved.fileName} ${passphrase.length > 0 ? '(cifrado AES-256-GCM) ' : ''}(${formatBytes(created.metadata.databaseBytes)} · SHA-256 ${created.metadata.databaseSha256.slice(0, 16)}…).`,
       });
     } catch (error) {
       setMessage({ kind: 'error', text: describeBackupFailure(error) });
@@ -94,27 +105,72 @@ export function BackupPage() {
     }
   };
 
-  const handlePickRestore = async () => {
-    if (!isOwner || busy) return;
-    setBusy('open');
-    setMessage(null);
-    setPendingRestore(null);
-    setRestoreError(null);
-    setOwnerPin('');
+  const validateRestoreArchive = async (archive: OpenedArchive, passphrase: string) => {
     try {
-      const opened = await services.backupPlatform.openArchive();
-      if (!opened) return;
-      const parsed = await parseBackupArchive(opened.bytes);
+      const parsed = await parseBackupArchive(
+        archive.bytes,
+        { passphrase: passphrase.length > 0 ? passphrase : undefined },
+      );
       if (parsed.metadata.tenantId !== tenantId) {
+        setPendingRestore(null);
         setMessage({
           kind: 'error',
           text: 'El respaldo seleccionado pertenece a otra empresa y no puede restaurarse en esta terminal.',
         });
         return;
       }
-      setPendingRestore({ fileName: opened.fileName, archiveBytes: opened.bytes, metadata: parsed.metadata });
+      setPendingRestore({
+        fileName: archive.fileName,
+        archiveBytes: archive.bytes,
+        metadata: parsed.metadata,
+      });
+    } catch (error) {
+      setPendingRestore(null);
+      const code = error instanceof BackupError ? error.code : '';
+      if (code === 'PASSPHRASE_REQUIRED') {
+        setMessage({
+          kind: 'warning',
+          text: 'El respaldo está cifrado; ingresa su contraseña y presiona «Validar contraseña».',
+        });
+        return;
+      }
+      if (code === 'INVALID_PASSPHRASE') {
+        setMessage({
+          kind: 'error',
+          text: 'La contraseña no coincide o el archivo fue alterado. Verifícala e intenta de nuevo.',
+        });
+        return;
+      }
+      setMessage({ kind: 'error', text: describeBackupFailure(error) });
+    }
+  };
+
+  const handlePickRestore = async () => {
+    if (!isOwner || busy) return;
+    setBusy('open');
+    setMessage(null);
+    setPendingRestore(null);
+    setPickedArchive(null);
+    setRestoreError(null);
+    setOwnerPin('');
+    try {
+      const opened = await services.backupPlatform.openArchive();
+      if (!opened) return;
+      setPickedArchive(opened);
+      await validateRestoreArchive(opened, restorePassphrase.trim());
     } catch (error) {
       setMessage({ kind: 'error', text: describeBackupFailure(error) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleValidatePickedArchive = async () => {
+    if (!pickedArchive || busy) return;
+    setBusy('open');
+    setMessage(null);
+    try {
+      await validateRestoreArchive(pickedArchive, restorePassphrase.trim());
     } finally {
       setBusy(null);
     }
@@ -129,14 +185,18 @@ export function BackupPage() {
     setBusy('restore');
     setRestoreError(null);
     try {
+      const passphrase = restorePassphrase.trim();
       const result = await services.backup.restoreBackup({
         archiveBytes: pendingRestore.archiveBytes,
         ownerUserId: session.userId,
         ownerPin,
         fileName: pendingRestore.fileName,
         terminalId: services.terminalId,
+        passphrase: passphrase.length > 0 ? passphrase : undefined,
       });
       setPendingRestore(null);
+      setPickedArchive(null);
+      setRestorePassphrase('');
       setOwnerPin('');
       setMessage({
         kind: 'success',
@@ -205,7 +265,30 @@ export function BackupPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
-            <Button className="w-full" onClick={() => void handleCreateBackup()} disabled={busy !== null || !session}>
+            <div className="space-y-1.5">
+              <Label htmlFor="backup-passphrase">Contraseña de cifrado (opcional)</Label>
+              <Input
+                id="backup-passphrase"
+                type="password"
+                autoComplete="new-password"
+                value={backupPassphrase}
+                onChange={(event) => setBackupPassphrase(event.target.value)}
+                placeholder="Mínimo 8 caracteres; vacío = sin cifrar"
+              />
+              <p className="text-xs text-muted-foreground">
+                Con contraseña, la base se cifra con AES-256-GCM (PBKDF2-SHA256); sin ella se conserva el formato
+                verificable por SHA-256.
+              </p>
+            </div>
+            <Button
+              className="w-full"
+              onClick={() => void handleCreateBackup()}
+              disabled={
+                busy !== null ||
+                !session ||
+                (backupPassphrase.trim().length > 0 && backupPassphrase.trim().length < 8)
+              }
+            >
               <Download className="h-4 w-4" />
               {busy === 'backup' ? 'Generando respaldo…' : 'Crear y guardar respaldo (.urbanti-backup)'}
             </Button>
@@ -234,6 +317,20 @@ export function BackupPage() {
               </p>
             ) : (
               <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="restore-passphrase">Contraseña del respaldo (si está cifrado)</Label>
+                  <Input
+                    id="restore-passphrase"
+                    type="password"
+                    autoComplete="off"
+                    value={restorePassphrase}
+                    onChange={(event) => {
+                      setRestorePassphrase(event.target.value);
+                      setRestoreError(null);
+                    }}
+                    placeholder="Vacío para respaldos sin cifrar"
+                  />
+                </div>
                 <Button
                   variant="outline"
                   className="w-full"
@@ -243,6 +340,17 @@ export function BackupPage() {
                   <RefreshCw className="h-4 w-4" />
                   {busy === 'open' ? 'Abriendo archivo…' : 'Seleccionar archivo .urbanti-backup'}
                 </Button>
+                {pickedArchive && !pendingRestore ? (
+                  <Button
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => void handleValidatePickedArchive()}
+                    disabled={busy !== null}
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    Validar contraseña
+                  </Button>
+                ) : null}
 
                 {pendingRestore ? (
                   <div className="space-y-3 rounded-xl border border-amber-200 bg-warning-soft/50 p-4">
@@ -296,6 +404,8 @@ export function BackupPage() {
                         variant="ghost"
                         onClick={() => {
                           setPendingRestore(null);
+                          setPickedArchive(null);
+                          setRestorePassphrase('');
                           setOwnerPin('');
                           setRestoreError(null);
                         }}

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { loadConfig } from '../src/config';
+import { loadConfig, parseBranchApiKeys } from '../src/config';
 
 const JWT_SECRET = 'test-jwt-secret-0123456789abcdef-0123456789';
 const QR_SECRET = 'test-qr-secret-0123456789abcdef-0123456789';
+const BRANCH_KEY_SUC_01 = 'branch-key-suc-01-0123456789abcdef';
+const BRANCH_KEY_SUC_02 = 'branch-key-suc-02-0123456789abcdef';
 
 describe('loadConfig', () => {
   it('uses safe defaults for local development', () => {
@@ -19,6 +21,7 @@ describe('loadConfig', () => {
       refreshTokenTtlSeconds: 2_592_000,
       dbLockTimeoutMs: 2_000,
       dbStatementTimeoutMs: 10_000,
+      branchApiKeys: {},
     });
   });
 
@@ -36,6 +39,7 @@ describe('loadConfig', () => {
       REFRESH_TOKEN_TTL_SECONDS: '86400',
       DB_LOCK_TIMEOUT_MS: '1500',
       DB_STATEMENT_TIMEOUT_MS: '8000',
+      BRANCH_API_KEYS: `SUC-01=${BRANCH_KEY_SUC_01}, SUC-02=${BRANCH_KEY_SUC_02}`,
     });
     expect(config).toEqual({
       nodeEnv: 'production',
@@ -50,7 +54,31 @@ describe('loadConfig', () => {
       refreshTokenTtlSeconds: 86400,
       dbLockTimeoutMs: 1500,
       dbStatementTimeoutMs: 8000,
+      branchApiKeys: { 'SUC-01': BRANCH_KEY_SUC_01, 'SUC-02': BRANCH_KEY_SUC_02 },
     });
+  });
+
+  it('treats an empty BRANCH_API_KEYS as disabled and rejects malformed entries without leaking keys', () => {
+    expect(parseBranchApiKeys(undefined)).toEqual({});
+    expect(parseBranchApiKeys('')).toEqual({});
+    expect(parseBranchApiKeys('   ')).toEqual({});
+
+    expect(() => parseBranchApiKeys(`SUC-01=${BRANCH_KEY_SUC_01},`)).toThrow(/entrada vacia/);
+    expect(() => parseBranchApiKeys('SUC-01')).toThrow(/formato SUC-01=/);
+    expect(() => parseBranchApiKeys('bad=abcdefghijklmnopqrstuvwxyz')).toThrow(/codigo de sucursal invalido/);
+    expect(() => parseBranchApiKeys('SUC-01=short')).toThrow(/16 a 128 caracteres/);
+
+    const leakedKey = 'too-short-secret-key';
+    try {
+      parseBranchApiKeys(`SUC-01=${leakedKey}`);
+      throw new Error('expected parseBranchApiKeys to throw');
+    } catch (error) {
+      expect((error as Error).message).not.toContain(leakedKey);
+    }
+
+    expect(() =>
+      parseBranchApiKeys(`SUC-01=${BRANCH_KEY_SUC_01},SUC-01=${BRANCH_KEY_SUC_02}`),
+    ).toThrow(/duplica la sucursal SUC-01/);
   });
 
   it('rejects out-of-range ports and token TTLs', () => {

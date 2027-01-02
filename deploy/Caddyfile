@@ -1,0 +1,58 @@
+# UrbanTi by DevTiMx - Caddy reverse proxy with automatic HTTPS (Let's Encrypt).
+#
+# Set URBANTI_DOMAIN to the Cloud VPS hostname or DDNS name (e.g.
+# urbanti.duckdns.org). Caddy obtains and renews the TLS certificate
+# automatically. Only ports 80/443 are reachable from the internet.
+#
+# PowerSync endpoint for terminals: https://{$URBANTI_DOMAIN}/powersync
+# API endpoint for terminals:      https://{$URBANTI_DOMAIN}
+# Web PWA:                         https://{$URBANTI_DOMAIN}/
+
+{$URBANTI_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Cross-Origin-Resource-Policy "same-origin"
+		-Server
+	}
+
+	# Optional mTLS per branch: uncomment after mounting the CA certificate and
+	# validate client certs from the terminal provisioning step.
+	# tls {
+	# 	client_auth {
+	# 		mode require_and_verify
+	# 		trust_pool file /etc/caddy/branches-ca.pem
+	# 	}
+	# }
+
+	# Express exposes liveness/readiness at /health and /ready; the PWA proxy
+	# contract uses /api/health and /api/ready.
+	handle /api/health {
+		rewrite * /health
+		reverse_proxy api:3000
+	}
+
+	handle /api/ready {
+		rewrite * /ready
+		reverse_proxy api:3000
+	}
+
+	# Auth and offline sync API preserve the /api prefix.
+	handle /api/* {
+		reverse_proxy api:3000
+	}
+
+	# PowerSync service is mounted under /powersync and the prefix is stripped.
+	handle_path /powersync/* {
+		reverse_proxy powersync:8080
+	}
+
+	# Everything else is the static PWA served by nginx.
+	handle {
+		reverse_proxy web:80
+	}
+}

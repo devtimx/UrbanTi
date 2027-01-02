@@ -962,6 +962,90 @@ describe('POST /api/sync/upload', () => {
     expect(store.tickets.some((ticket) => ticket.id === secondTicket.id)).toBe(false);
   });
 
+  it('resolves POS-POS conflicts deterministically by timestamp: the newer physical ticket is reassigned with a new QR', async () => {
+    const caja01Token = await dispatcherToken('CAJA-01');
+    const older = makeTicket({
+      id: '01900000-0000-7000-8000-000000009822',
+      saleIdempotencyKey: 'caja01-sale-0022',
+      folio: 'CAJA-01-FAC-000022',
+      seatNumber: 3,
+      terminalId: 'CAJA-01',
+      createdAt: '2030-01-15T09:55:00.000Z',
+      updatedAt: '2030-01-15T09:55:00.000Z',
+    });
+    const first = await upload(caja01Token, [older]);
+    expect(first.status).toBe(200);
+
+    const caja02Token = await dispatcherToken('CAJA-02');
+    const newer = makeTicket({
+      id: '01900000-0000-7000-8000-000000009823',
+      saleIdempotencyKey: 'caja02-sale-0023',
+      folio: 'CAJA-02-FAC-000023',
+      seatNumber: 3,
+      terminalId: 'CAJA-02',
+      createdAt: BASE_TS,
+      updatedAt: BASE_TS,
+    });
+    const second = await upload(caja02Token, [newer]);
+    expect(second.status).toBe(200);
+    const body = second.body as SyncBody;
+    expect(body.summary).toEqual({ received: 1, applied: 1, replayed: 0 });
+    expect(body.results[0]).toMatchObject({
+      ticketId: newer.id,
+      seatNumber: 2,
+      status: 'ACTIVE',
+      replayed: false,
+    });
+    expect(body.results[0]?.resolutions).toEqual([
+      {
+        ticketId: newer.id,
+        resolution: 'REASSIGNED',
+        previousSeatNumber: 3,
+        newSeatNumber: 2,
+        creditCents: 0,
+      },
+    ]);
+
+    const storedOlder = store.tickets.find((ticket) => ticket.id === older.id)!;
+    expect(storedOlder).toMatchObject({ seatNumber: 3, status: 'ACTIVE', conflictFlag: true, updatedAt: BASE_TS });
+    const storedNewer = store.tickets.find((ticket) => ticket.id === newer.id)!;
+    expect(storedNewer).toMatchObject({
+      seatNumber: 2,
+      status: 'ACTIVE',
+      conflictFlag: true,
+      updatedAt: BASE_TS,
+    });
+    expect(storedNewer.qrToken).not.toBe(newer.qrToken);
+
+    const verifier = {
+      async verify(data: string, signature: string): Promise<boolean> {
+        return createHmac('sha256', QR_SECRET).update(data).digest('base64url') === signature;
+      },
+    };
+    const qrPayload = await verifyTicketQrToken(storedNewer.qrToken, verifier);
+    expect(qrPayload).toMatchObject({ tid: TENANT_ID, tk: newer.id, tr: TRIP_ID, sn: 2, folio: newer.folio });
+
+    const audit = store.auditLogs.find(
+      (entry) => entry.action === 'sync.conflict_reassigned' && entry.entityId === newer.id,
+    );
+    expect(audit).toBeDefined();
+    expect(JSON.parse(audit?.metadataJson ?? '{}')).toMatchObject({
+      conflictingTicketId: older.id,
+      previousSeatNumber: 3,
+      newSeatNumber: 2,
+      terminalId: 'CAJA-02',
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'ticket.conflict_resolved',
+      physicalTicketId: older.id,
+      affectedTicketId: newer.id,
+      resolution: 'REASSIGNED',
+      previousSeatNumber: 3,
+      newSeatNumber: 2,
+    });
+  });
+
   it('validates the upload batch schema with RFC 9457 errors', async () => {
     const token = await dispatcherToken();
     const empty = await postJson('/api/sync/upload', { tickets: [] }, token);

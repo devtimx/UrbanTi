@@ -11,16 +11,23 @@ import {
 } from '@/db/seed';
 import { runAutoBackupAfterShiftClose, describeBackupFailure } from '@/backup/auto-backup';
 import {
+  BACKUP_ENCRYPTED_MAGIC,
+  BACKUP_ENCRYPTION_ITERATIONS,
   BACKUP_MAGIC,
   BACKUP_SCHEMA_VERSION,
   BackupError,
   encodeBackupArchive,
+  isEncryptedBackupArchive,
   parseBackupArchive,
   suggestedBackupFileName,
   type BackupMetadata,
 } from '@/backup/backup-format';
 import type { BackupPlatform } from '@/backup/platform-backup';
-import { createMemoryRestorePointStore } from '@/backup/restore-point-store';
+import {
+  MAX_RESTORE_POINTS_PER_TENANT,
+  createMemoryRestorePointStore,
+  pruneRestorePoints,
+} from '@/backup/restore-point-store';
 import { validateBackupDatabase } from '@/backup/sqlite-validator';
 import { TEST_SELL_BASE, createTestApp, openDefaultShift } from './helpers';
 
@@ -111,6 +118,95 @@ describe('Backup archive format (.urbanti-backup)', () => {
     badMagic[0] = 0x58;
     await expect(parseBackupArchive(badMagic)).rejects.toMatchObject({ code: 'INVALID_ARCHIVE' });
     await expect(parseBackupArchive(new Uint8Array(4))).rejects.toBeInstanceOf(BackupError);
+  });
+
+  it('optionally encrypts the SQLite payload with AES-256-GCM and rejects missing, weak or wrong passphrases', async () => {
+    const passphrase = 'correct-horse-battery-staple';
+    const { archive, metadata } = await encodeBackupArchive(
+      { metadata: sampleMetadata(), databaseBytes: SQLITE_BYTES },
+      { passphrase },
+    );
+    expect(metadata).toMatchObject({ formatVersion: 1, databaseBytes: SQLITE_BYTES.length });
+    expect(isEncryptedBackupArchive(archive)).toBe(true);
+    expect(new TextDecoder().decode(archive.slice(0, BACKUP_ENCRYPTED_MAGIC.length))).toBe(
+      BACKUP_ENCRYPTED_MAGIC,
+    );
+    expect(archive.slice(archive.length - SQLITE_BYTES.length)).not.toEqual(SQLITE_BYTES);
+
+    await expect(parseBackupArchive(archive)).rejects.toMatchObject({ code: 'PASSPHRASE_REQUIRED' });
+    await expect(parseBackupArchive(archive, { passphrase: '   ' })).rejects.toMatchObject({
+      code: 'PASSPHRASE_REQUIRED',
+    });
+    await expect(parseBackupArchive(archive, { passphrase: 'wrong-passphrase' })).rejects.toMatchObject({
+      code: 'INVALID_PASSPHRASE',
+    });
+
+    const parsed = await parseBackupArchive(archive, { passphrase });
+    expect(parsed.metadata).toEqual(metadata);
+    expect(parsed.databaseBytes).toEqual(SQLITE_BYTES);
+
+    const tampered = archive.slice();
+    tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 0xff;
+    await expect(parseBackupArchive(tampered, { passphrase })).rejects.toMatchObject({
+      code: 'INVALID_PASSPHRASE',
+    });
+
+    // Tampering with the iteration count is rejected before deriving a key.
+    const badHeader = archive.slice();
+    const iterationsOffset = BACKUP_ENCRYPTED_MAGIC.length + 4 + new TextEncoder().encode(JSON.stringify(metadata)).length;
+    badHeader.set([0, 0, 0, 1], iterationsOffset);
+    await expect(parseBackupArchive(badHeader, { passphrase })).rejects.toMatchObject({
+      code: 'INVALID_ARCHIVE',
+    });
+
+    await expect(
+      encodeBackupArchive({ metadata: sampleMetadata(), databaseBytes: SQLITE_BYTES }, { passphrase: 'short' }),
+    ).rejects.toMatchObject({ code: 'WEAK_PASSPHRASE' });
+    expect(BACKUP_ENCRYPTION_ITERATIONS).toBeGreaterThanOrEqual(210_000);
+  });
+
+  it('prunes restore points beyond the per-tenant retention limit newest first', async () => {
+    const store = createMemoryRestorePointStore();
+    const baseMetadata = (createdAt: string): BackupMetadata => ({
+      ...sampleMetadata(),
+      createdAt,
+      formatVersion: 1,
+      databaseBytes: SQLITE_BYTES.length,
+      databaseSha256: 'a'.repeat(64),
+    });
+    for (let index = 0; index < 7; index += 1) {
+      const createdAt = `2030-01-0${index + 1}T10:00:00.000Z`;
+      await store.put({
+        id: `point-${index}`,
+        tenantId: SEED_TENANT_ID,
+        fileName: `pre-${index}.urbanti-backup`,
+        createdAt,
+        source: 'PRE_RESTORE',
+        metadata: baseMetadata(createdAt),
+        archive: SQLITE_BYTES,
+      });
+    }
+    await store.put({
+      id: 'other-tenant-point',
+      tenantId: '01999999-0000-7000-8000-000000000999',
+      fileName: 'other.urbanti-backup',
+      createdAt: '2030-01-01T10:00:00.000Z',
+      source: 'PRE_RESTORE',
+      metadata: baseMetadata('2030-01-01T10:00:00.000Z'),
+      archive: SQLITE_BYTES,
+    });
+
+    const removed = await pruneRestorePoints(store, SEED_TENANT_ID);
+    expect(removed).toEqual(['point-1', 'point-0']);
+    expect((await store.list(SEED_TENANT_ID)).map((entry) => entry.id)).toEqual([
+      'point-6',
+      'point-5',
+      'point-4',
+      'point-3',
+      'point-2',
+    ]);
+    expect(await store.list(SEED_TENANT_ID)).toHaveLength(MAX_RESTORE_POINTS_PER_TENANT);
+    expect(await store.get('other-tenant-point')).not.toBeNull();
   });
 
   it('builds sanitized portable file names per source', () => {
@@ -254,6 +350,107 @@ describe('BackupService (create, validate, restore with OWNER PIN)', () => {
     );
     expect(rolledBack).toHaveLength(2);
     expect(await app.backup.listRestorePoints()).toHaveLength(2);
+  });
+
+  it('attributes legacy CAJA-01 backups to the active main hub while keeping the terminal file name', async () => {
+    const app = await createTestApp();
+    await openDefaultShift(app);
+    await issueTicket(app, 'CAJA-01', 1);
+
+    const created = await app.backup.createBackup({ source: 'MANUAL' });
+    expect(created.metadata).toMatchObject({
+      tenantId: SEED_TENANT_ID,
+      branchId: SEED_BRANCH_IDS.s0,
+      branchCode: 'SUC-01',
+      branchName: 'Terminal Matriz Morelia',
+      branchResolution: 'MAIN_HUB_FALLBACK',
+      terminalId: 'CAJA-01',
+    });
+    expect(created.fileName).toMatch(/^urbanti-backup-caja-01-\d{8}-\d{6}\.urbanti-backup$/);
+    const parsed = await parseBackupArchive(created.archive);
+    expect(parsed.metadata).toEqual(created.metadata);
+  });
+
+  it('restores a passphrase-encrypted backup and enforces restore point retention', async () => {
+    const restoreStore = createMemoryRestorePointStore();
+    const baseMetadata = (createdAt: string): BackupMetadata => ({
+      ...sampleMetadata(),
+      branchId: SEED_BRANCH_IDS.s0,
+      branchCode: 'SUC-01',
+      branchName: 'Terminal Matriz Morelia',
+      terminalId: 'SUC-01',
+      createdAt,
+      formatVersion: 1,
+      databaseBytes: SQLITE_BYTES.length,
+      databaseSha256: 'b'.repeat(64),
+    });
+    for (let index = 0; index < 6; index += 1) {
+      const createdAt = `2029-12-0${index + 1}T10:00:00.000Z`;
+      await restoreStore.put({
+        id: `00000000-0000-7000-8000-00000000000${index}`,
+        tenantId: SEED_TENANT_ID,
+        fileName: `old-${index}.urbanti-backup`,
+        createdAt,
+        source: 'PRE_RESTORE',
+        metadata: baseMetadata(createdAt),
+        archive: SQLITE_BYTES,
+      });
+    }
+
+    const app = await createTestApp({ terminalId: 'SUC-01', restorePointStore: restoreStore });
+    await app.openCashShift.execute({
+      tenantId: SEED_TENANT_ID,
+      terminalId: 'SUC-01',
+      userId: SEED_DISPATCHER_ID,
+      openingCashCents: 50_000,
+    });
+    const firstSale = await issueTicket(app, 'SUC-01', 1);
+    const passphrase = 'respaldo-seguro-2027';
+    const created = await app.backup.createBackup({ source: 'MANUAL', passphrase });
+    expect(isEncryptedBackupArchive(created.archive)).toBe(true);
+
+    await expect(
+      app.backup.restoreBackup({
+        archiveBytes: created.archive,
+        ownerUserId: SEED_OWNER_ID,
+        ownerPin: SEED_DEMO_PINS.owner,
+      }),
+    ).rejects.toMatchObject({ code: 'PASSPHRASE_REQUIRED' });
+    await expect(
+      app.backup.restoreBackup({
+        archiveBytes: created.archive,
+        ownerUserId: SEED_OWNER_ID,
+        ownerPin: SEED_DEMO_PINS.owner,
+        passphrase: 'contrasena-equivocada',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PASSPHRASE' });
+    // Failed decryption never consumes PIN attempts or creates restore points.
+    expect(await app.backup.listRestorePoints()).toHaveLength(6);
+
+    await issueTicket(app, 'SUC-01', 2);
+    const restored = await app.backup.restoreBackup({
+      archiveBytes: created.archive,
+      ownerUserId: SEED_OWNER_ID,
+      ownerPin: SEED_DEMO_PINS.owner,
+      passphrase,
+      fileName: created.fileName,
+    });
+    expect(restored.metadata).toEqual(created.metadata);
+    const afterRestore = await app.uow.read((repos) =>
+      repos.tickets.listByTrip(SEED_TENANT_ID, SEED_TRIP_FIXED_TOMORROW_ID),
+    );
+    expect(afterRestore).toHaveLength(1);
+    expect(afterRestore[0]!.id).toBe(firstSale.tickets[0]!.id);
+
+    const points = await app.backup.listRestorePoints();
+    expect(points).toHaveLength(MAX_RESTORE_POINTS_PER_TENANT);
+    expect(points[0]!.id).toBe(restored.restorePointId);
+    expect(points.some((point) => point.id === '00000000-0000-7000-8000-000000000000')).toBe(false);
+    expect(points.some((point) => point.id === '00000000-0000-7000-8000-000000000001')).toBe(false);
+
+    const audits = await app.uow.read((repos) => repos.auditLogs.listByTenant(SEED_TENANT_ID, 50));
+    expect(JSON.stringify(audits)).not.toContain(passphrase);
+    expect(JSON.stringify(audits)).not.toContain(SEED_DEMO_PINS.owner);
   });
 
   it('rejects backups belonging to another tenant and corrupted SQLite databases without touching live data', async () => {

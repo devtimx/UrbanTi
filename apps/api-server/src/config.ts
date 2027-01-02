@@ -18,6 +18,44 @@ const secretSchema = z
   .trim()
   .min(32, 'debe tener al menos 32 caracteres');
 
+const BRANCH_API_KEY_PATTERN = /^[A-Za-z0-9._~-]{16,128}$/;
+const BRANCH_CODE_PATTERN = /^[A-Z0-9][A-Z0-9-]{1,11}$/;
+
+/**
+ * Parses `BRANCH_API_KEYS` (for example `SUC-01=<key>,SUC-02=<key>`). Values
+ * are never echoed in error messages so misconfiguration cannot leak secrets.
+ */
+export function parseBranchApiKeys(raw: string | undefined): Record<string, string> {
+  const trimmed = raw?.trim();
+  if (!trimmed) return {};
+  const keys: Record<string, string> = {};
+  for (const entry of trimmed.split(',')) {
+    const pair = entry.trim();
+    if (!pair) {
+      throw new Error('Configuracion invalida: BRANCH_API_KEYS contiene una entrada vacia');
+    }
+    const separator = pair.indexOf('=');
+    if (separator <= 0) {
+      throw new Error('Configuracion invalida: BRANCH_API_KEYS debe usar el formato SUC-01=<clave>');
+    }
+    const code = pair.slice(0, separator).trim();
+    const key = pair.slice(separator + 1).trim();
+    if (!BRANCH_CODE_PATTERN.test(code)) {
+      throw new Error('Configuracion invalida: BRANCH_API_KEYS contiene un codigo de sucursal invalido');
+    }
+    if (!BRANCH_API_KEY_PATTERN.test(key)) {
+      throw new Error(
+        `Configuracion invalida: BRANCH_API_KEYS requiere una clave de 16 a 128 caracteres seguros para ${code}`,
+      );
+    }
+    if (code in keys) {
+      throw new Error(`Configuracion invalida: BRANCH_API_KEYS duplica la sucursal ${code}`);
+    }
+    keys[code] = key;
+  }
+  return keys;
+}
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().trim().min(1).default('127.0.0.1'),
@@ -31,6 +69,7 @@ const envSchema = z.object({
   REFRESH_TOKEN_TTL_SECONDS: z.coerce.number().int().min(300).max(7_776_000).default(2_592_000),
   DB_LOCK_TIMEOUT_MS: z.coerce.number().int().min(50).max(60_000).default(2_000),
   DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(500).max(120_000).default(10_000),
+  BRANCH_API_KEYS: z.string().max(8192).optional(),
 });
 
 export interface AppConfig {
@@ -46,6 +85,8 @@ export interface AppConfig {
   refreshTokenTtlSeconds: number;
   dbLockTimeoutMs: number;
   dbStatementTimeoutMs: number;
+  /** Optional per-branch API keys required by `/api/sync/*` when non-empty. */
+  branchApiKeys: Record<string, string>;
 }
 
 /**
@@ -68,6 +109,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     REFRESH_TOKEN_TTL_SECONDS: env.REFRESH_TOKEN_TTL_SECONDS,
     DB_LOCK_TIMEOUT_MS: env.DB_LOCK_TIMEOUT_MS,
     DB_STATEMENT_TIMEOUT_MS: env.DB_STATEMENT_TIMEOUT_MS,
+    BRANCH_API_KEYS: env.BRANCH_API_KEYS,
   });
 
   if (!parsed.success) {
@@ -90,6 +132,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     REFRESH_TOKEN_TTL_SECONDS,
     DB_LOCK_TIMEOUT_MS,
     DB_STATEMENT_TIMEOUT_MS,
+    BRANCH_API_KEYS,
   } = parsed.data;
 
   if (NODE_ENV === 'production' && !DATABASE_URL) {
@@ -100,6 +143,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       'Configuracion invalida: JWT_SECRET y QR_SIGNING_SECRET son obligatorias cuando DATABASE_URL esta configurada',
     );
   }
+  const branchApiKeys = parseBranchApiKeys(BRANCH_API_KEYS);
 
   return {
     nodeEnv: NODE_ENV,
@@ -114,5 +158,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     refreshTokenTtlSeconds: REFRESH_TOKEN_TTL_SECONDS,
     dbLockTimeoutMs: DB_LOCK_TIMEOUT_MS,
     dbStatementTimeoutMs: DB_STATEMENT_TIMEOUT_MS,
+    branchApiKeys,
   };
 }

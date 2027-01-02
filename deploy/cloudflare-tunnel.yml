@@ -1,0 +1,26 @@
+# UrbanTi by DevTiMx - Cloudflare Tunnel alternative for matriz nodes without
+# a public IP or open ports. Cloudflare terminates TLS; the tunnel reaches the
+# Compose network directly.
+#
+# Replace the hostnames and credentials path. Create the tunnel with:
+#   cloudflared tunnel create urbanti-matriz
+#   cloudflared tunnel route dns urbanti-matriz app.example.com
+#   cloudflared tunnel route dns urbanti-matriz api.example.com
+#   cloudflared tunnel route dns urbanti-matriz sync.example.com
+#
+# Terminal endpoints:
+#   - tenants.sync_endpoint_url = https://api.example.com
+#   - PowerSync endpoint       = https://sync.example.com
+#   - Web PWA                  = https://app.example.com
+
+tunnel: urbanti-matriz
+credentials-file: /etc/cloudflared/urbanti-matriz.json
+
+ingress:
+  - hostname: app.example.com
+    service: http://web:80
+  - hostname: api.example.com
+    service: http://api:3000
+  - hostname: sync.example.com
+    service: http://powersync:8080
+  - service: http_status:404

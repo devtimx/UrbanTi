@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh UrbanTi DDNS record every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+Persistent=true
+Unit=urbanti-ddns.service
+
+[Install]
+WantedBy=timers.target

@@ -49,6 +49,8 @@ export interface AppDependencies {
   services?: ApiServices;
   logger?: Logger;
   clock?: () => Date;
+  /** Optional per-branch API keys enforced on `/api/sync/*`. */
+  branchApiKeys?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -130,6 +132,7 @@ export function createApp(deps: AppDependencies = {}): Express {
         patchSyncedTicket: deps.services.patchSyncedTicket,
         deleteSyncedTicket: deps.services.deleteSyncedTicket,
         listTicketChanges: deps.services.listTicketChanges,
+        branchApiKeys: deps.branchApiKeys,
       }),
     );
   }

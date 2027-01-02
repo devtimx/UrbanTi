@@ -295,7 +295,225 @@ describe('ReconcileSyncedPosTicketUseCase (offline POS priority)', () => {
     expect(h.store.auditLogs.some((entry) => entry.action.startsWith('sync.'))).toBe(false);
   });
 
-  it('does not silently double-book two physical POS tickets on the same seat and segment', async () => {
+  it('keeps the older physical POS ticket on the seat and reassigns the newer incoming POS ticket with a new QR', async () => {
+    const now = h.now();
+    const olderIso = new Date(now.getTime() - 60_000).toISOString();
+    const older = makePosTicket(h, {
+      id: 'pos-older',
+      folio: 'URB-CAJA-02-2030-000001',
+      createdAt: olderIso,
+      updatedAt: olderIso,
+    });
+    h.store.tickets.push(older);
+    const newer = makePosTicket(h, { id: 'pos-ticket-1', createdAt: now.toISOString(), updatedAt: now.toISOString() });
+
+    const result = await h.reconcileSyncedTicket.execute(uploadInput(newer));
+
+    expect(result.replayed).toBe(false);
+    expect(result.ticket).toMatchObject({
+      id: 'pos-ticket-1',
+      seatNumber: 2,
+      status: 'ACTIVE',
+      conflictFlag: true,
+      updatedAt: now.toISOString(),
+    });
+    expect(result.resolutions).toEqual([
+      {
+        ticketId: 'pos-ticket-1',
+        resolution: 'REASSIGNED',
+        previousSeatNumber: 1,
+        newSeatNumber: 2,
+        creditCents: 0,
+      },
+    ]);
+
+    const storedIncoming = h.store.tickets.find((ticket) => ticket.id === 'pos-ticket-1')!;
+    const qrPayload = await verifyTicketQrToken(storedIncoming.qrToken, h.qr);
+    expect(qrPayload).toMatchObject({ tk: 'pos-ticket-1', sn: 2, folio: newer.folio });
+
+    const storedOlder = h.store.tickets.find((ticket) => ticket.id === 'pos-older')!;
+    expect(storedOlder).toMatchObject({
+      seatNumber: 1,
+      status: 'ACTIVE',
+      conflictFlag: true,
+      updatedAt: now.toISOString(),
+    });
+
+    const audit = h.store.auditLogs.find(
+      (entry) =>
+        entry.action === SYNC_CONFLICT_AUDIT_ACTIONS.reassigned && entry.entityId === 'pos-ticket-1',
+    );
+    expect(audit).toBeDefined();
+    expect(JSON.parse(audit!.metadataJson)).toMatchObject({
+      conflictingTicketId: 'pos-older',
+      tripId: TRIP_FIXED_ID,
+      terminalId: TERMINAL_ID,
+      previousSeatNumber: 1,
+      newSeatNumber: 2,
+    });
+
+    const evt = h.events.find((event) => event.type === 'ticket.conflict_resolved');
+    expect(evt).toMatchObject({
+      type: 'ticket.conflict_resolved',
+      physicalTicketId: 'pos-older',
+      affectedTicketId: 'pos-ticket-1',
+      resolution: 'REASSIGNED',
+      previousSeatNumber: 1,
+      newSeatNumber: 2,
+    });
+  });
+
+  it('keeps the incoming older physical POS ticket and reassigns the newer stored POS ticket', async () => {
+    const now = h.now();
+    const newerIso = now.toISOString();
+    const olderIso = new Date(now.getTime() - 60_000).toISOString();
+    const storedNewer = makePosTicket(h, {
+      id: 'pos-newer',
+      folio: 'URB-CAJA-02-2030-000002',
+      createdAt: newerIso,
+      updatedAt: newerIso,
+    });
+    h.store.tickets.push(storedNewer);
+    const incomingOlder = makePosTicket(h, {
+      id: 'pos-ticket-1',
+      createdAt: olderIso,
+      updatedAt: olderIso,
+    });
+
+    const result = await h.reconcileSyncedTicket.execute(uploadInput(incomingOlder));
+
+    expect(result.replayed).toBe(false);
+    expect(result.ticket).toMatchObject({
+      id: 'pos-ticket-1',
+      seatNumber: 1,
+      status: 'ACTIVE',
+      conflictFlag: true,
+      updatedAt: olderIso,
+    });
+    expect(result.resolutions).toEqual([
+      {
+        ticketId: 'pos-newer',
+        resolution: 'REASSIGNED',
+        previousSeatNumber: 1,
+        newSeatNumber: 2,
+        creditCents: 0,
+      },
+    ]);
+
+    const storedIncoming = h.store.tickets.find((ticket) => ticket.id === 'pos-ticket-1')!;
+    expect(storedIncoming).toMatchObject({ seatNumber: 1, status: 'ACTIVE', conflictFlag: true });
+
+    const updatedNewer = h.store.tickets.find((ticket) => ticket.id === 'pos-newer')!;
+    expect(updatedNewer).toMatchObject({
+      seatNumber: 2,
+      status: 'ACTIVE',
+      conflictFlag: true,
+      updatedAt: now.toISOString(),
+    });
+    const qrPayload = await verifyTicketQrToken(updatedNewer.qrToken, h.qr);
+    expect(qrPayload).toMatchObject({ tk: 'pos-newer', sn: 2, folio: storedNewer.folio });
+
+    const audit = h.store.auditLogs.find(
+      (entry) =>
+        entry.action === SYNC_CONFLICT_AUDIT_ACTIONS.reassigned && entry.entityId === 'pos-newer',
+    );
+    expect(audit).toBeDefined();
+    expect(JSON.parse(audit!.metadataJson)).toMatchObject({
+      physicalTicketId: 'pos-ticket-1',
+      previousSeatNumber: 1,
+      newSeatNumber: 2,
+    });
+
+    const evt = h.events.find((event) => event.type === 'ticket.conflict_resolved');
+    expect(evt).toMatchObject({
+      type: 'ticket.conflict_resolved',
+      physicalTicketId: 'pos-ticket-1',
+      affectedTicketId: 'pos-newer',
+      resolution: 'REASSIGNED',
+      previousSeatNumber: 1,
+      newSeatNumber: 2,
+    });
+  });
+
+  it('flags a newer incoming POS ticket REQUIRES_REASSIGNMENT with a credit recommendation when the vehicle is full', async () => {
+    const now = h.now();
+    const olderIso = new Date(now.getTime() - 60_000).toISOString();
+    h.store.tickets.push(
+      makePosTicket(h, {
+        id: 'pos-older',
+        folio: 'URB-CAJA-02-2030-000003',
+        createdAt: olderIso,
+        updatedAt: olderIso,
+      }),
+    );
+    for (let seat = 2; seat <= 15; seat += 1) {
+      h.store.tickets.push(
+        makePosTicket(h, {
+          id: `web-seat-${seat}`,
+          saleChannel: 'WEB_PWA',
+          paymentMethod: 'MERCADOPAGO',
+          saleIdempotencyKey: newIdempotencyKey('web'),
+          saleGroupId: `web-group-${seat}`,
+          folio: `URB-WEB-2030-${String(seat).padStart(6, '0')}`,
+          seatNumber: seat,
+          passengerName: `Pasajera Web ${seat}`,
+          terminalId: null,
+          createdByUserId: null,
+          createdAt: now.toISOString(),
+        }),
+      );
+    }
+    const incoming = makePosTicket(h, {
+      id: 'pos-ticket-1',
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+
+    const result = await h.reconcileSyncedTicket.execute(uploadInput(incoming));
+
+    expect(result.ticket).toMatchObject({
+      id: 'pos-ticket-1',
+      seatNumber: 1,
+      status: 'REQUIRES_REASSIGNMENT',
+      conflictFlag: true,
+    });
+    expect(result.resolutions).toEqual([
+      {
+        ticketId: 'pos-ticket-1',
+        resolution: 'REQUIRES_REASSIGNMENT',
+        previousSeatNumber: 1,
+        newSeatNumber: null,
+        creditCents: 6000,
+      },
+    ]);
+    const storedIncoming = h.store.tickets.find((ticket) => ticket.id === 'pos-ticket-1')!;
+    expect(storedIncoming.status).toBe('REQUIRES_REASSIGNMENT');
+    expect(storedIncoming.conflictFlag).toBe(true);
+
+    const audit = h.store.auditLogs.find(
+      (entry) =>
+        entry.action === SYNC_CONFLICT_AUDIT_ACTIONS.requiresReassignment &&
+        entry.entityId === 'pos-ticket-1',
+    );
+    expect(audit).toBeDefined();
+    expect(JSON.parse(audit!.metadataJson)).toMatchObject({
+      conflictingTicketId: 'pos-older',
+      terminalId: TERMINAL_ID,
+      previousSeatNumber: 1,
+      creditCents: 6000,
+    });
+    const evt = h.events.find((event) => event.type === 'ticket.conflict_resolved');
+    expect(evt).toMatchObject({
+      type: 'ticket.conflict_resolved',
+      physicalTicketId: 'pos-older',
+      affectedTicketId: 'pos-ticket-1',
+      resolution: 'REQUIRES_REASSIGNMENT',
+      newSeatNumber: null,
+      creditCents: 6000,
+    });
+  });
+
+  it('does not silently double-book two physical POS tickets with the exact same timestamp', async () => {
     const existingPhysical = makePosTicket(h, { id: 'pos-existing', folio: 'URB-CAJA-02-2030-000001' });
     h.store.tickets.push(existingPhysical);
 

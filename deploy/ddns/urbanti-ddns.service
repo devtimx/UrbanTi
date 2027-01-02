@@ -1,0 +1,14 @@
+[Unit]
+Description=UrbanTi DDNS updater (matriz dynamic IP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/urbanti/ddns.env
+ExecStart=/opt/urbanti/deploy/ddns/update-duckdns.sh
+User=root
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

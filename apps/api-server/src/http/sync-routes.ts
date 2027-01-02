@@ -12,7 +12,7 @@ import {
   type SyncConflictResolution,
   type TicketStatus,
 } from '@urbanti/shared-domain';
-import { getAuthContext, requireBearerAuth } from '../auth/middleware';
+import { getAuthContext, requireBearerAuth, requireBranchApiKey } from '../auth/middleware';
 import type { AccessTokenService } from '../auth/token-service';
 
 export interface SyncRouterDependencies {
@@ -21,6 +21,8 @@ export interface SyncRouterDependencies {
   patchSyncedTicket: Pick<PatchSyncedTicketUseCase, 'execute'>;
   deleteSyncedTicket: Pick<DeleteSyncedTicketUseCase, 'execute'>;
   listTicketChanges: Pick<ListTicketChangesUseCase, 'execute'>;
+  /** Optional per-terminal API keys; empty disables the extra sync factor. */
+  branchApiKeys?: Readonly<Record<string, string>>;
 }
 
 export interface SyncUploadItemResult {
@@ -75,6 +77,7 @@ export interface SyncMutationsResponse {
 export function createSyncRouter(deps: SyncRouterDependencies): Router {
   const router = Router();
   const authenticate = requireBearerAuth(deps.tokenService);
+  const requireApiKey = requireBranchApiKey(deps.branchApiKeys ?? {});
 
   async function handleUpload(req: Request, res: Response): Promise<void> {
     const auth = getAuthContext(res);
@@ -112,10 +115,10 @@ export function createSyncRouter(deps: SyncRouterDependencies): Router {
     res.status(200).json(response);
   }
 
-  router.post('/upload', authenticate, handleUpload);
-  router.put('/tickets', authenticate, handleUpload);
+  router.post('/upload', authenticate, requireApiKey, handleUpload);
+  router.put('/tickets', authenticate, requireApiKey, handleUpload);
 
-  router.patch('/tickets', authenticate, async (req, res) => {
+  router.patch('/tickets', authenticate, requireApiKey, async (req, res) => {
     const auth = getAuthContext(res);
     const batch = parseWithSchema(patchSyncedTicketBatchSchema, req.body);
 
@@ -148,7 +151,7 @@ export function createSyncRouter(deps: SyncRouterDependencies): Router {
     res.status(200).json(response);
   });
 
-  router.delete('/tickets', authenticate, async (req, res) => {
+  router.delete('/tickets', authenticate, requireApiKey, async (req, res) => {
     const auth = getAuthContext(res);
     const batch = parseWithSchema(deleteSyncedTicketBatchSchema, req.body);
 
@@ -181,7 +184,7 @@ export function createSyncRouter(deps: SyncRouterDependencies): Router {
     res.status(200).json(response);
   });
 
-  router.get('/changes', authenticate, async (req, res) => {
+  router.get('/changes', authenticate, requireApiKey, async (req, res) => {
     const auth = getAuthContext(res);
     const query = parseWithSchema(syncChangesQuerySchema, req.query);
     const since =

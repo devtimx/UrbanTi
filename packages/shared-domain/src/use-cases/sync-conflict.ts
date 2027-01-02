@@ -99,6 +99,7 @@ export class ReconcileSyncedPosTicketUseCase {
       const existingById = new Map(existingTickets.map((ticket) => [ticket.id, ticket]));
       const resolutions: SyncConflictResolution[] = [];
       const events: DomainEvent[] = [];
+      const actionTicketIds = new Set(plan.actions.map((action) => action.ticketId));
 
       for (const action of plan.actions) {
         const affected = existingById.get(action.ticketId);
@@ -194,9 +195,120 @@ export class ReconcileSyncedPosTicketUseCase {
         });
       }
 
-      // Physical POS ticket is accepted as-is after resolving online conflicts.
-      await repos.tickets.insert(incomingTicket);
-      return { replayed: false, ticket: incomingTicket, resolutions, pendingEvents: events };
+      // An existing physical ticket that keeps its seat in a POS-POS conflict
+      // still carries the conflict flag; bump updatedAt so incremental sync
+      // propagates the alert to every terminal.
+      for (const flaggedId of plan.conflictFlagIds ?? []) {
+        if (flaggedId === incomingTicket.id || actionTicketIds.has(flaggedId)) continue;
+        const flagged = existingById.get(flaggedId);
+        if (!flagged) {
+          throw new DomainError('NOT_FOUND', 'Conflicting ticket was not found during sync');
+        }
+        await repos.tickets.update(input.tenantId, flagged.id, {
+          conflictFlag: true,
+          updatedAt: nowIso,
+        });
+      }
+
+      let storedIncoming: Ticket = {
+        ...incomingTicket,
+        conflictFlag: incomingTicket.conflictFlag || (plan.conflictFlagIds ?? []).includes(incomingTicket.id),
+      };
+      const incomingAction = plan.incomingAction;
+      if (incomingAction) {
+        const previousSeatNumber = incomingAction.previousSeatNumber;
+        if (incomingAction.resolution === 'REASSIGNED') {
+          const newSeatNumber = incomingAction.newSeatNumber;
+          if (newSeatNumber === null) {
+            throw new DomainError('VALIDATION_ERROR', 'Reassigned ticket is missing its new seat');
+          }
+          const qrToken = await issueTicketQrToken(
+            {
+              v: 1,
+              tid: input.tenantId,
+              tk: incomingTicket.id,
+              tr: incomingTicket.tripId,
+              sn: newSeatNumber,
+              os: incomingTicket.originStopId,
+              ds: incomingTicket.destinationStopId,
+              folio: incomingTicket.folio,
+              iat: nowIso,
+            },
+            this.deps.qrSigner,
+          );
+          storedIncoming = {
+            ...storedIncoming,
+            seatNumber: newSeatNumber,
+            qrToken,
+            conflictFlag: true,
+            updatedAt: nowIso,
+          };
+          await repos.auditLogs.append({
+            id: this.deps.ids.next(),
+            tenantId: input.tenantId,
+            actorUserId: actor.id,
+            action: SYNC_CONFLICT_AUDIT_ACTIONS.reassigned,
+            entityType: 'ticket',
+            entityId: incomingTicket.id,
+            metadataJson: JSON.stringify({
+              conflictingTicketId: plan.conflictingTicketId,
+              tripId: trip.id,
+              terminalId: input.terminalId,
+              previousSeatNumber,
+              newSeatNumber,
+            }),
+            createdAt: nowIso,
+          });
+        } else {
+          storedIncoming = {
+            ...storedIncoming,
+            status: plan.incomingStatus ?? 'REQUIRES_REASSIGNMENT',
+            conflictFlag: true,
+            updatedAt: nowIso,
+          };
+          await repos.auditLogs.append({
+            id: this.deps.ids.next(),
+            tenantId: input.tenantId,
+            actorUserId: actor.id,
+            action: SYNC_CONFLICT_AUDIT_ACTIONS.requiresReassignment,
+            entityType: 'ticket',
+            entityId: incomingTicket.id,
+            metadataJson: JSON.stringify({
+              conflictingTicketId: plan.conflictingTicketId,
+              tripId: trip.id,
+              terminalId: input.terminalId,
+              previousSeatNumber,
+              creditCents: incomingAction.creditCents,
+            }),
+            createdAt: nowIso,
+          });
+        }
+
+        resolutions.push({
+          ticketId: incomingTicket.id,
+          resolution: incomingAction.resolution,
+          previousSeatNumber,
+          newSeatNumber: incomingAction.newSeatNumber,
+          creditCents: incomingAction.creditCents,
+        });
+        events.push({
+          type: 'ticket.conflict_resolved',
+          occurredAt: nowIso,
+          tenantId: input.tenantId,
+          tripId: trip.id,
+          physicalTicketId: plan.conflictingTicketId ?? incomingTicket.id,
+          affectedTicketId: incomingTicket.id,
+          resolution: incomingAction.resolution,
+          previousSeatNumber,
+          newSeatNumber: incomingAction.newSeatNumber,
+          creditCents: incomingAction.creditCents,
+        });
+      }
+
+      // Physical POS ticket is accepted after resolving conflicts (and may be
+      // reassigned or flagged itself when a POS-POS conflict was lost).
+      await repos.tickets.insert(storedIncoming);
+      return { replayed: false, ticket: storedIncoming, resolutions, pendingEvents: events };
     });
 
     pendingEvents = result.pendingEvents;

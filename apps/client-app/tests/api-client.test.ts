@@ -276,4 +276,37 @@ describe('SyncApiClient', () => {
     expect(() => client.setBaseUrl('file:///tmp/db')).toThrow();
     expect(client.getBaseUrl()).toBe('https://sync.example.com/tenant');
   });
+
+  it('sends the optional branch API key only on /api/sync requests', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchImpl: FetchLike = async (url, init) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/sync/tickets')) {
+        return jsonResponse({ results: [], summary: { received: 0, applied: 0, replayed: 0 } });
+      }
+      return jsonResponse(loginResponse());
+    };
+    const client = new SyncApiClient({
+      baseUrl: 'https://sync.example.com',
+      fetchImpl,
+      branchApiKey: 'branch-key-suc-01-0123456789abcdef',
+    });
+
+    await client.login({
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+      pin: '135790',
+      terminalId: 'SUC-01',
+    });
+    expect((calls[0]!.init?.headers as Record<string, string>)['x-branch-api-key']).toBeUndefined();
+
+    await client.uploadTickets('token-1', []);
+    expect((calls[1]!.init?.headers as Record<string, string>)['x-branch-api-key']).toBe(
+      'branch-key-suc-01-0123456789abcdef',
+    );
+
+    client.setBranchApiKey(null);
+    await client.uploadTickets('token-2', []).catch(() => undefined);
+    expect((calls[2]!.init?.headers as Record<string, string>)['x-branch-api-key']).toBeUndefined();
+  });
 });

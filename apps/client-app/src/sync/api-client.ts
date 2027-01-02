@@ -319,14 +319,21 @@ export function resolveApiBaseUrl(
 export class SyncApiClient {
   private baseUrl: string;
   private readonly fetchImpl: FetchLike;
+  /** Optional per-terminal API key sent to `/api/sync/*` (`X-Branch-Api-Key`). */
+  private branchApiKey: string | null;
 
-  constructor(options: { baseUrl: string; fetchImpl?: FetchLike }) {
+  constructor(options: { baseUrl: string; fetchImpl?: FetchLike; branchApiKey?: string | null }) {
     this.baseUrl = assertSafeEndpoint(options.baseUrl);
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.branchApiKey = options.branchApiKey?.trim() || null;
   }
 
   setBaseUrl(baseUrl: string): void {
     this.baseUrl = assertSafeEndpoint(baseUrl);
+  }
+
+  setBranchApiKey(branchApiKey: string | null): void {
+    this.branchApiKey = branchApiKey?.trim() || null;
   }
 
   getBaseUrl(): string {
@@ -350,6 +357,9 @@ export class SyncApiClient {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (options.body !== undefined) headers['content-type'] = 'application/json';
     if (options.token) headers.authorization = `Bearer ${options.token}`;
+    if (this.branchApiKey && path.startsWith('/api/sync/')) {
+      headers['x-branch-api-key'] = this.branchApiKey;
+    }
 
     let response: Response;
     try {

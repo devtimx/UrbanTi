@@ -92,7 +92,7 @@ async function main(): Promise<void> {
     };
   }
 
-  const app = createApp({ database, services });
+  const app = createApp({ database, services, branchApiKeys: config.branchApiKeys });
   const server = app.listen(config.port, config.host, () => {
     console.log(
       `[urbanti-api] escuchando en http://${config.host}:${config.port} (${config.nodeEnv})`,

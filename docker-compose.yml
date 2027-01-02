@@ -13,6 +13,8 @@ x-api-environment: &api-environment
   REFRESH_TOKEN_TTL_SECONDS: 2592000
   DB_LOCK_TIMEOUT_MS: 2000
   DB_STATEMENT_TIMEOUT_MS: 10000
+  # Opcional: mismas claves por sucursal para /api/sync/*; vacio desactiva el factor.
+  BRANCH_API_KEYS: ${BRANCH_API_KEYS:-}
   POWERSYNC_REPLICATION_PASSWORD: ${POWERSYNC_REPLICATION_PASSWORD:-urbanti_powersync_replication_secret}
 
 services:

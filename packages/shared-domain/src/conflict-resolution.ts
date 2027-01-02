@@ -30,8 +30,21 @@ export interface ConflictTicketAction {
 
 export interface PosSyncConflictPlan {
   incomingTicketId: string;
+  /** Final seat for the incoming ticket (may change when it loses a POS-POS conflict). */
   incomingSeatNumber: number;
+  /** Actions applied to tickets already stored on the server. */
   actions: ConflictTicketAction[];
+  /**
+   * Present when the incoming physical ticket loses a POS-POS conflict and is
+   * reassigned to another free seat or flagged for dispatcher assistance.
+   */
+  incomingAction?: ConflictTicketAction;
+  /** Final status for the incoming ticket when it loses a POS-POS conflict. */
+  incomingStatus?: TicketStatus;
+  /** Tickets participating in a POS-POS conflict that must carry `conflict_flag = true`. */
+  conflictFlagIds?: string[];
+  /** Existing physical ticket that keeps its seat when the incoming POS ticket loses. */
+  conflictingTicketId?: string;
 }
 
 export interface ResolvePosSyncConflictInput {
@@ -55,6 +68,32 @@ function compareOldestFirst(a: ConflictTicketSnapshot, b: ConflictTicketSnapshot
   if (Number.isFinite(aMs) && Number.isFinite(bMs) && aMs !== bMs) return aMs - bMs;
   if (a.createdAt !== b.createdAt) return a.createdAt.localeCompare(b.createdAt);
   return a.id.localeCompare(b.id);
+}
+
+function sameVerifiedTimestamp(a: string, b: string): boolean {
+  if (a === b) return true;
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  return Number.isFinite(aMs) && Number.isFinite(bMs) && aMs === bMs;
+}
+
+function findLowestFreeSeat(
+  blockers: readonly WorkingBlocker[],
+  excludeTicketId: string,
+  range: SegmentRange,
+  totalSeats: number,
+): number | null {
+  for (let candidate = 1; candidate <= totalSeats; candidate += 1) {
+    const occupied = blockers.some(
+      (blocker) =>
+        blocker.blocking &&
+        blocker.ticket.id !== excludeTicketId &&
+        blocker.seatNumber === candidate &&
+        segmentsOverlap(blocker.range, range),
+    );
+    if (!occupied) return candidate;
+  }
+  return null;
 }
 
 function buildStopIndex(stopIds: readonly string[]): Map<string, number> {
@@ -92,9 +131,14 @@ function toSegmentRange(
  * Physical POS tickets win over online reservations: the incoming POS ticket
  * keeps its seat, and conflicting active online tickets are either reassigned
  * to the lowest free seat on the same trip for their exact segment or flagged
- * `REQUIRES_REASSIGNMENT` with a credit recommendation. Two physical POS
- * tickets for the same seat and overlapping segment are never silently
- * double-booked: they raise `PHYSICAL_TICKET_CONFLICT` for manual resolution.
+ * `REQUIRES_REASSIGNMENT` with a credit recommendation.
+ *
+ * When two physical POS tickets overlap on the same seat and segment, the
+ * older verified timestamp keeps the seat (SPEC 4.6). The affected passenger
+ * is reassigned to the lowest free seat for the same segment, or flagged
+ * `REQUIRES_REASSIGNMENT` so the dispatcher is alerted before boarding; both
+ * records receive `conflict_flag = true`. Exact timestamp ties are ambiguous
+ * and raise `PHYSICAL_TICKET_CONFLICT` for manual resolution.
  */
 export function resolvePosSyncConflict(input: ResolvePosSyncConflictInput): PosSyncConflictPlan {
   const { incomingTicket, existingTickets, stopIds, totalSeats } = input;
@@ -158,59 +202,131 @@ export function resolvePosSyncConflict(input: ResolvePosSyncConflictInput): PosS
     })),
   ];
 
-  const conflictingOnline = sameTripBlocking.filter((ticket) => {
+  const conflictingOnSeat = sameTripBlocking.filter((ticket) => {
     const range = rangeFor(ticket);
-    if (ticket.seatNumber !== incomingTicket.seatNumber) return false;
-    if (!segmentsOverlap(incomingRange, range)) return false;
-    if (ticket.saleChannel === 'POS_OFFLINE') {
-      throw new DomainError('PHYSICAL_TICKET_CONFLICT', 'Two physical POS tickets overlap on the same seat and segment', {
+    return ticket.seatNumber === incomingTicket.seatNumber && segmentsOverlap(incomingRange, range);
+  });
+  const conflictingPos = conflictingOnSeat
+    .filter((ticket) => ticket.saleChannel === 'POS_OFFLINE')
+    .sort(compareOldestFirst);
+  const conflictingOnline = conflictingOnSeat
+    .filter((ticket) => ticket.saleChannel !== 'POS_OFFLINE')
+    .sort(compareOldestFirst);
+
+  const applyActionToBlocker = (action: ConflictTicketAction, ownBlocker: WorkingBlocker | undefined): void => {
+    if (action.resolution === 'REASSIGNED' && action.newSeatNumber !== null) {
+      if (ownBlocker) ownBlocker.seatNumber = action.newSeatNumber;
+    } else {
+      // A flagged ticket no longer occupies the seat and needs dispatcher resolution.
+      if (ownBlocker) ownBlocker.blocking = false;
+    }
+    plan.actions.push(action);
+  };
+
+  if (conflictingPos.length > 0) {
+    const tied = conflictingPos.find((ticket) =>
+      sameVerifiedTimestamp(incomingTicket.createdAt, ticket.createdAt),
+    );
+    if (tied) {
+      throw new DomainError('PHYSICAL_TICKET_CONFLICT', 'Two physical POS tickets overlap on the same seat and segment at the same verified timestamp', {
         tripId: incomingTicket.tripId,
         seatNumber: incomingTicket.seatNumber,
         incomingTicketId: incomingTicket.id,
-        existingTicketId: ticket.id,
+        existingTicketId: tied.id,
       });
     }
-    return true;
-  }).sort(compareOldestFirst);
+
+    // Oldest verified timestamp keeps the seat (SPEC 4.6); compareOldestFirst is
+    // only used after exact timestamp ties were rejected above.
+    const oldestExisting = conflictingPos[0]!;
+    const incomingLoses = compareOldestFirst(oldestExisting, incomingTicket) < 0;
+    plan.conflictFlagIds = [incomingTicket.id, ...conflictingPos.map((ticket) => ticket.id)];
+
+    if (incomingLoses) {
+      plan.conflictingTicketId = oldestExisting.id;
+      const reassignedSeat = findLowestFreeSeat(blockers, incomingTicket.id, incomingRange, totalSeats);
+      if (reassignedSeat !== null) {
+        incomingBlocker.seatNumber = reassignedSeat;
+        plan.incomingSeatNumber = reassignedSeat;
+        plan.incomingAction = {
+          ticketId: incomingTicket.id,
+          resolution: 'REASSIGNED',
+          previousSeatNumber: incomingTicket.seatNumber,
+          newSeatNumber: reassignedSeat,
+          creditCents: 0,
+        };
+      } else {
+        // The incoming physical ticket is flagged for dispatcher assistance and
+        // stops blocking the seat so it cannot be boarded double-booked.
+        incomingBlocker.blocking = false;
+        plan.incomingStatus = 'REQUIRES_REASSIGNMENT';
+        plan.incomingAction = {
+          ticketId: incomingTicket.id,
+          resolution: 'REQUIRES_REASSIGNMENT',
+          previousSeatNumber: incomingTicket.seatNumber,
+          newSeatNumber: null,
+          creditCents: incomingTicket.paymentStatus === 'PAID' ? incomingTicket.priceCents : 0,
+        };
+      }
+    } else {
+      for (const existingPos of conflictingPos) {
+        const ownBlocker = blockers.find((blocker) => blocker.ticket.id === existingPos.id);
+        const range = rangeFor(existingPos);
+        const reassignedSeat = findLowestFreeSeat(blockers, existingPos.id, range, totalSeats);
+        if (reassignedSeat !== null) {
+          applyActionToBlocker(
+            {
+              ticketId: existingPos.id,
+              resolution: 'REASSIGNED',
+              previousSeatNumber: existingPos.seatNumber,
+              newSeatNumber: reassignedSeat,
+              creditCents: 0,
+            },
+            ownBlocker,
+          );
+        } else {
+          applyActionToBlocker(
+            {
+              ticketId: existingPos.id,
+              resolution: 'REQUIRES_REASSIGNMENT',
+              previousSeatNumber: existingPos.seatNumber,
+              newSeatNumber: null,
+              creditCents: existingPos.paymentStatus === 'PAID' ? existingPos.priceCents : 0,
+            },
+            ownBlocker,
+          );
+        }
+      }
+    }
+  }
 
   for (const onlineTicket of conflictingOnline) {
     const ownBlocker = blockers.find((blocker) => blocker.ticket.id === onlineTicket.id);
     const range = rangeFor(onlineTicket);
-    let reassignedSeat: number | null = null;
-
-    for (let candidate = 1; candidate <= totalSeats; candidate += 1) {
-      const occupied = blockers.some(
-        (blocker) =>
-          blocker.blocking &&
-          blocker.ticket.id !== onlineTicket.id &&
-          blocker.seatNumber === candidate &&
-          segmentsOverlap(blocker.range, range),
-      );
-      if (!occupied) {
-        reassignedSeat = candidate;
-        break;
-      }
-    }
+    const reassignedSeat = findLowestFreeSeat(blockers, onlineTicket.id, range, totalSeats);
 
     if (reassignedSeat !== null) {
-      if (ownBlocker) ownBlocker.seatNumber = reassignedSeat;
-      plan.actions.push({
-        ticketId: onlineTicket.id,
-        resolution: 'REASSIGNED',
-        previousSeatNumber: onlineTicket.seatNumber,
-        newSeatNumber: reassignedSeat,
-        creditCents: 0,
-      });
+      applyActionToBlocker(
+        {
+          ticketId: onlineTicket.id,
+          resolution: 'REASSIGNED',
+          previousSeatNumber: onlineTicket.seatNumber,
+          newSeatNumber: reassignedSeat,
+          creditCents: 0,
+        },
+        ownBlocker,
+      );
     } else {
-      // The flag no longer blocks the seat; the paid passenger needs a credit/refund.
-      if (ownBlocker) ownBlocker.blocking = false;
-      plan.actions.push({
-        ticketId: onlineTicket.id,
-        resolution: 'REQUIRES_REASSIGNMENT',
-        previousSeatNumber: onlineTicket.seatNumber,
-        newSeatNumber: null,
-        creditCents: onlineTicket.paymentStatus === 'PAID' ? onlineTicket.priceCents : 0,
-      });
+      applyActionToBlocker(
+        {
+          ticketId: onlineTicket.id,
+          resolution: 'REQUIRES_REASSIGNMENT',
+          previousSeatNumber: onlineTicket.seatNumber,
+          newSeatNumber: null,
+          creditCents: onlineTicket.paymentStatus === 'PAID' ? onlineTicket.priceCents : 0,
+        },
+        ownBlocker,
+      );
     }
   }
 

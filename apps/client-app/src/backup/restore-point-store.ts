@@ -20,9 +20,37 @@ export interface RestorePointStore {
 const RESTORE_DB_NAME = 'urbanti-backups';
 const RESTORE_DB_VERSION = 1;
 const RESTORE_STORE_NAME = 'restore-points';
+/** Maximum PRE_RESTORE points kept per tenant; oldest points are pruned first. */
+export const MAX_RESTORE_POINTS_PER_TENANT = 5;
+
+function compareNewestFirst(a: RestorePointEntry, b: RestorePointEntry): number {
+  const byDate = Date.parse(b.createdAt) - Date.parse(a.createdAt);
+  if (byDate !== 0) return byDate;
+  // UUIDv7 ids are time-ordered, so this is a deterministic secondary key.
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
 
 function cloneEntry(entry: RestorePointEntry): RestorePointEntry {
   return { ...entry, metadata: { ...entry.metadata }, archive: entry.archive.slice() };
+}
+
+/**
+ * Keeps at most `keep` restore points for a tenant. Returns the removed ids.
+ * Used after saving a new PRE_RESTORE point so backups cannot grow unbounded
+ * in IndexedDB and old recovery points are rotated out predictably.
+ */
+export async function pruneRestorePoints(
+  store: RestorePointStore,
+  tenantId: string,
+  keep: number = MAX_RESTORE_POINTS_PER_TENANT,
+): Promise<string[]> {
+  const safeKeep = Math.max(1, Math.floor(keep));
+  const entries = await store.list(tenantId);
+  const stale = entries.slice(safeKeep);
+  for (const entry of stale) {
+    await store.remove(entry.id);
+  }
+  return stale.map((entry) => entry.id);
 }
 
 export function createMemoryRestorePointStore(): RestorePointStore {
@@ -34,7 +62,7 @@ export function createMemoryRestorePointStore(): RestorePointStore {
     async list(tenantId) {
       return [...entries.values()]
         .filter((entry) => entry.tenantId === tenantId)
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        .sort(compareNewestFirst)
         .map(cloneEntry);
     },
     async get(id) {
@@ -109,7 +137,7 @@ function createIndexedDbStore(fallback: RestorePointStore): RestorePointStore {
         const entries = await withStore('readonly', (store) => requestToPromise(store.getAll() as IDBRequest<RestorePointEntry[]>));
         return entries
           .filter((entry) => entry.tenantId === tenantId)
-          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .sort(compareNewestFirst)
           .map(cloneEntry);
       } catch {
         return fallback.list(tenantId);

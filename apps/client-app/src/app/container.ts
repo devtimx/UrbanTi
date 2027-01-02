@@ -99,7 +99,12 @@ export function createCoreServices(executor: SqliteExecutor, options: CoreServic
   const cashShiftDeps = { uow, clock, ids, events };
   const saleDeps = { uow, clock, ids, qrSigner, events };
 
-  const syncApi = options.syncApi ?? new SyncApiClient({ baseUrl: resolveApiBaseUrl(null) });
+  const syncApi =
+    options.syncApi ??
+    new SyncApiClient({
+      baseUrl: resolveApiBaseUrl(null),
+      branchApiKey: resolveDefaultBranchApiKey(),
+    });
   let syncEngineRef: SyncEngine | null = null;
   const cloudSession = new CloudSessionManager({
     api: syncApi,
@@ -224,6 +229,20 @@ export function createCoreServices(executor: SqliteExecutor, options: CoreServic
     disconnectCloudSession,
     resumeSync,
   };
+}
+
+export const BRANCH_API_KEY_STORAGE_KEY = 'urbanti.branch-api-key.v1';
+
+function resolveDefaultBranchApiKey(): string | undefined {
+  const fromEnv = import.meta.env?.VITE_BRANCH_API_KEY;
+  if (typeof fromEnv === 'string' && fromEnv.trim().length > 0) return fromEnv.trim();
+  try {
+    const stored =
+      typeof localStorage !== 'undefined' ? localStorage.getItem(BRANCH_API_KEY_STORAGE_KEY) : null;
+    return stored && stored.trim().length > 0 ? stored.trim() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function isTauriRuntime(): boolean {

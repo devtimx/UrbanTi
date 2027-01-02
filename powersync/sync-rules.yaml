@@ -28,6 +28,14 @@
 #     `status = 'ACTIVE'` locally. Double-booking conflicts detected during
 #     sync upload are resolved by the API and reflected in the row state
 #     (`REQUIRES_REASSIGNMENT`), never by client-side overwrites.
+#   - Segment availability is never stored as a boolean per seat on `trips`:
+#     terminals compute occupancy per `[origin_stop, destination_stop)` from
+#     the synced active `tickets` (including `CANCELLED` tombstones as released)
+#     using interval overlap `max(i, a) < min(j, b)`. This lets every branch
+#     see seats that remain free for its own segment across the tenant.
+#   - Client-side PowerSync runtime (`@powersync/web` and its connector) is not
+#     wired in Fase 2; terminals sync through `SyncEngine` REST endpoints.
+#     These rules remain the authoritative PowerSync contract for Fase 3/4.
 #
 # Ordering / priority: lower number syncs first. Reference data (tenant,
 # catalog, cash shifts) goes before high-volume transactional tables.

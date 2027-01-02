@@ -4,9 +4,19 @@ import { hasSqliteHeader } from '@/db/executor';
 export const BACKUP_FORMAT_VERSION = 1 as const;
 export const BACKUP_SCHEMA_VERSION = '1.1.0';
 export const BACKUP_MAGIC = 'URBANTI_BACKUP_V1\n';
+export const BACKUP_ENCRYPTED_MAGIC = 'URBANTI_BACKUP_ENC_V1\n';
 export const BACKUP_FILE_EXTENSION = 'urbanti-backup';
 export const BACKUP_SOURCES = ['MANUAL', 'Z_CLOSE', 'PRE_RESTORE'] as const;
 export type BackupSource = (typeof BACKUP_SOURCES)[number];
+
+/** PBKDF2-SHA256 iterations used for optional passphrase-encrypted archives. */
+export const BACKUP_ENCRYPTION_ITERATIONS = 210_000;
+const MIN_BACKUP_ENCRYPTION_ITERATIONS = 10_000;
+const MAX_BACKUP_ENCRYPTION_ITERATIONS = 2_000_000;
+const SALT_LENGTH = 16;
+const IV_LENGTH = 12;
+const GCM_TAG_LENGTH = 16;
+export const MIN_BACKUP_PASSPHRASE_LENGTH = 8;
 
 export class BackupError extends Error {
   readonly code: string;
@@ -30,6 +40,8 @@ export const backupMetadataSchema = z
     branchId: z.string().trim().min(1).max(128).nullable(),
     branchCode: z.string().trim().min(1).max(64).nullable(),
     branchName: z.string().trim().min(1).max(160).nullable(),
+    /** How the branch was resolved for legacy terminals such as `CAJA-01`. */
+    branchResolution: z.enum(['TERMINAL', 'MAIN_HUB_FALLBACK', 'UNASSIGNED']).optional(),
     terminalId: z.string().trim().min(1).max(64),
     createdAt: isoDateTime,
     source: z.enum(BACKUP_SOURCES),
@@ -51,6 +63,75 @@ export interface ParsedBackupArchive {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const MAGIC_BYTES = encoder.encode(BACKUP_MAGIC);
+const ENCRYPTED_MAGIC_BYTES = encoder.encode(BACKUP_ENCRYPTED_MAGIC);
+
+export interface BackupCryptoOptions {
+  /** Optional passphrase; when set (non-empty) the database payload is AES-256-GCM encrypted. */
+  passphrase?: string | null;
+}
+
+function startsWithBytes(bytes: Uint8Array, prefix: Uint8Array): boolean {
+  if (bytes.length < prefix.length) return false;
+  for (let index = 0; index < prefix.length; index += 1) {
+    if (bytes[index] !== prefix[index]) return false;
+  }
+  return true;
+}
+
+export function isEncryptedBackupArchive(bytes: Uint8Array): boolean {
+  return startsWithBytes(bytes, ENCRYPTED_MAGIC_BYTES);
+}
+
+async function deriveBackupKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(passphrase) as unknown as BufferSource,
+    'PBKDF2',
+    false,
+    ['deriveKey'],
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: salt as unknown as BufferSource,
+      iterations,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+function decodeMetadataBytes(metadataBytes: Uint8Array): BackupMetadata {
+  let metadataJson: unknown;
+  try {
+    metadataJson = JSON.parse(decoder.decode(metadataBytes));
+  } catch {
+    throw new BackupError('INVALID_ARCHIVE', 'Los metadatos del respaldo no son JSON válido.');
+  }
+  const parsed = backupMetadataSchema.safeParse(metadataJson);
+  if (!parsed.success) {
+    throw new BackupError('INVALID_ARCHIVE', 'Los metadatos del respaldo no son compatibles con esta versión de UrbanTi.');
+  }
+  return parsed.data;
+}
+
+function validateDatabasePayload(metadata: BackupMetadata, databaseBytes: Uint8Array): void {
+  if (databaseBytes.length !== metadata.databaseBytes) {
+    throw new BackupError('INVALID_ARCHIVE', 'El tamaño de la base dentro del respaldo no coincide con sus metadatos.');
+  }
+  if (!hasSqliteHeader(databaseBytes)) {
+    throw new BackupError('INVALID_ARCHIVE', 'El contenido del respaldo no es una base SQLite válida.');
+  }
+}
+
+function normalizePassphrase(passphrase: string | null | undefined): string | null {
+  if (typeof passphrase !== 'string') return null;
+  const trimmed = passphrase.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes as unknown as BufferSource);
@@ -75,10 +156,13 @@ function readUint32(bytes: Uint8Array, offset: number): number {
   ) >>> 0;
 }
 
-export async function encodeBackupArchive(input: {
-  metadata: Omit<BackupMetadata, 'formatVersion' | 'databaseBytes' | 'databaseSha256'>;
-  databaseBytes: Uint8Array;
-}): Promise<{ archive: Uint8Array; metadata: BackupMetadata }> {
+export async function encodeBackupArchive(
+  input: {
+    metadata: Omit<BackupMetadata, 'formatVersion' | 'databaseBytes' | 'databaseSha256'>;
+    databaseBytes: Uint8Array;
+  },
+  options: BackupCryptoOptions = {},
+): Promise<{ archive: Uint8Array; metadata: BackupMetadata }> {
   const metadata: BackupMetadata = {
     ...input.metadata,
     formatVersion: BACKUP_FORMAT_VERSION,
@@ -86,53 +170,128 @@ export async function encodeBackupArchive(input: {
     databaseSha256: await sha256Hex(input.databaseBytes),
   };
   const metadataBytes = encoder.encode(JSON.stringify(metadata));
-  const prefixLength = MAGIC_BYTES.length + 4 + metadataBytes.length;
-  const archive = new Uint8Array(prefixLength + input.databaseBytes.length);
-  archive.set(MAGIC_BYTES, 0);
-  archive.set(writeUint32(metadataBytes.length), MAGIC_BYTES.length);
-  archive.set(metadataBytes, MAGIC_BYTES.length + 4);
-  archive.set(input.databaseBytes, prefixLength);
+  const passphrase = normalizePassphrase(options.passphrase);
+
+  if (!passphrase) {
+    const prefixLength = MAGIC_BYTES.length + 4 + metadataBytes.length;
+    const archive = new Uint8Array(prefixLength + input.databaseBytes.length);
+    archive.set(MAGIC_BYTES, 0);
+    archive.set(writeUint32(metadataBytes.length), MAGIC_BYTES.length);
+    archive.set(metadataBytes, MAGIC_BYTES.length + 4);
+    archive.set(input.databaseBytes, prefixLength);
+    return { archive, metadata };
+  }
+
+  if (passphrase.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
+    throw new BackupError(
+      'WEAK_PASSPHRASE',
+      `La contraseña de cifrado debe tener al menos ${MIN_BACKUP_PASSPHRASE_LENGTH} caracteres.`,
+    );
+  }
+  const salt = crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
+  const iv = crypto.getRandomValues(new Uint8Array(IV_LENGTH));
+  const key = await deriveBackupKey(passphrase, salt, BACKUP_ENCRYPTION_ITERATIONS);
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv: iv as unknown as BufferSource,
+        additionalData: metadataBytes as unknown as BufferSource,
+      },
+      key,
+      input.databaseBytes as unknown as BufferSource,
+    ),
+  );
+
+  const prefixLength = ENCRYPTED_MAGIC_BYTES.length + 4 + metadataBytes.length + 4 + SALT_LENGTH + IV_LENGTH;
+  const archive = new Uint8Array(prefixLength + ciphertext.length);
+  let offset = 0;
+  archive.set(ENCRYPTED_MAGIC_BYTES, offset);
+  offset += ENCRYPTED_MAGIC_BYTES.length;
+  archive.set(writeUint32(metadataBytes.length), offset);
+  offset += 4;
+  archive.set(metadataBytes, offset);
+  offset += metadataBytes.length;
+  archive.set(writeUint32(BACKUP_ENCRYPTION_ITERATIONS), offset);
+  offset += 4;
+  archive.set(salt, offset);
+  offset += SALT_LENGTH;
+  archive.set(iv, offset);
+  offset += IV_LENGTH;
+  archive.set(ciphertext, offset);
   return { archive, metadata };
 }
 
-export async function parseBackupArchive(bytes: Uint8Array): Promise<ParsedBackupArchive> {
-  if (bytes.length <= MAGIC_BYTES.length + 4) {
+export async function parseBackupArchive(
+  bytes: Uint8Array,
+  options: BackupCryptoOptions = {},
+): Promise<ParsedBackupArchive> {
+  const encrypted = isEncryptedBackupArchive(bytes);
+  const magicBytes = encrypted ? ENCRYPTED_MAGIC_BYTES : MAGIC_BYTES;
+  if (!startsWithBytes(bytes, magicBytes)) {
+    throw new BackupError('INVALID_ARCHIVE', 'El archivo no tiene el formato de respaldo de UrbanTi (.urbanti-backup).');
+  }
+  if (bytes.length <= magicBytes.length + 4) {
     throw new BackupError('INVALID_ARCHIVE', 'El archivo de respaldo está incompleto o dañado.');
   }
-  for (let index = 0; index < MAGIC_BYTES.length; index += 1) {
-    if (bytes[index] !== MAGIC_BYTES[index]) {
-      throw new BackupError('INVALID_ARCHIVE', 'El archivo no tiene el formato de respaldo de UrbanTi (.urbanti-backup).');
-    }
-  }
 
-  const lengthOffset = MAGIC_BYTES.length;
+  const lengthOffset = magicBytes.length;
   const metadataLength = readUint32(bytes, lengthOffset);
   const metadataStart = lengthOffset + 4;
   const metadataEnd = metadataStart + metadataLength;
   if (metadataLength <= 0 || metadataEnd > bytes.length) {
     throw new BackupError('INVALID_ARCHIVE', 'El encabezado del respaldo está dañado.');
   }
+  const metadataBytes = bytes.slice(metadataStart, metadataEnd);
+  const metadata = decodeMetadataBytes(metadataBytes);
 
-  let metadataJson: unknown;
-  try {
-    metadataJson = JSON.parse(decoder.decode(bytes.slice(metadataStart, metadataEnd)));
-  } catch {
-    throw new BackupError('INVALID_ARCHIVE', 'Los metadatos del respaldo no son JSON válido.');
+  let databaseBytes: Uint8Array;
+  if (encrypted) {
+    const cryptoHeaderEnd = metadataEnd + 4 + SALT_LENGTH + IV_LENGTH;
+    if (cryptoHeaderEnd > bytes.length) {
+      throw new BackupError('INVALID_ARCHIVE', 'El encabezado cifrado del respaldo está incompleto.');
+    }
+    const iterations = readUint32(bytes, metadataEnd);
+    if (
+      iterations < MIN_BACKUP_ENCRYPTION_ITERATIONS ||
+      iterations > MAX_BACKUP_ENCRYPTION_ITERATIONS
+    ) {
+      throw new BackupError('INVALID_ARCHIVE', 'Los parámetros de cifrado del respaldo no son válidos.');
+    }
+    const passphrase = normalizePassphrase(options.passphrase);
+    if (!passphrase) {
+      throw new BackupError('PASSPHRASE_REQUIRED', 'El respaldo está cifrado; ingresa la contraseña para continuar.');
+    }
+    const salt = bytes.slice(metadataEnd + 4, metadataEnd + 4 + SALT_LENGTH);
+    const iv = bytes.slice(metadataEnd + 4 + SALT_LENGTH, cryptoHeaderEnd);
+    const ciphertext = bytes.slice(cryptoHeaderEnd);
+    if (ciphertext.length < GCM_TAG_LENGTH) {
+      throw new BackupError('INVALID_ARCHIVE', 'El contenido cifrado del respaldo está incompleto.');
+    }
+    const key = await deriveBackupKey(passphrase, salt, iterations);
+    let plaintext: ArrayBuffer;
+    try {
+      plaintext = await crypto.subtle.decrypt(
+        {
+          name: 'AES-GCM',
+          iv: iv as unknown as BufferSource,
+          additionalData: metadataBytes as unknown as BufferSource,
+        },
+        key,
+        ciphertext as unknown as BufferSource,
+      );
+    } catch {
+      throw new BackupError(
+        'INVALID_PASSPHRASE',
+        'No se pudo descifrar el respaldo; la contraseña es incorrecta o el archivo fue alterado.',
+      );
+    }
+    databaseBytes = new Uint8Array(plaintext);
+  } else {
+    databaseBytes = bytes.slice(metadataEnd);
   }
 
-  const parsed = backupMetadataSchema.safeParse(metadataJson);
-  if (!parsed.success) {
-    throw new BackupError('INVALID_ARCHIVE', 'Los metadatos del respaldo no son compatibles con esta versión de UrbanTi.');
-  }
-  const metadata = parsed.data;
-  const databaseBytes = bytes.slice(metadataEnd);
-
-  if (databaseBytes.length !== metadata.databaseBytes) {
-    throw new BackupError('INVALID_ARCHIVE', 'El tamaño de la base dentro del respaldo no coincide con sus metadatos.');
-  }
-  if (!hasSqliteHeader(databaseBytes)) {
-    throw new BackupError('INVALID_ARCHIVE', 'El contenido del respaldo no es una base SQLite válida.');
-  }
+  validateDatabasePayload(metadata, databaseBytes);
   const digest = await sha256Hex(databaseBytes);
   if (digest !== metadata.databaseSha256) {
     throw new BackupError('INTEGRITY_CHECK_FAILED', 'La suma SHA-256 del respaldo no coincide; el archivo fue alterado o está dañado.');
